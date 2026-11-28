@@ -282,42 +282,65 @@ class OfflineVisionEngine:
         return mapped
 
     def detect_paper_blobs(self, bgr: np.ndarray) -> list[Detection]:
-        """Shadow-proof detector for crumpled paper or sticker-wrapped cubes on the desk between the open jaws."""
+        """Shadow-immune detector for crumpled paper or sticker-wrapped cubes on the desk between the open jaws."""
         h, w = bgr.shape[:2]
-        y0, y1 = 40, int(h * 0.85)
+        y0, y1 = 42, int(h * 0.85)
         roi = bgr[y0:y1]
-        hsv = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
-        # Mask out only the pitch-black gripper jaw blades (V < 38); keeps shadowed paper/sticker cubes visible!
-        jaws = cv2.inRange(hsv, (0, 0, 0), (180, 255, 38))
-        jaws_halo = cv2.dilate(jaws, np.ones((11, 11), np.uint8))
-
-        # CLAHE + Canny edge density highlights compact textured objects (crinkles + sticker strips) even inside shadows,
-        # while smooth white desk and flat shadow interiors stay near zero.
+        rh, rw = roi.shape[:2]
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        clahe_gray = self._clahe.apply(gray)
-        edges = cv2.Canny(clahe_gray, 42, 125)
-        edges = cv2.bitwise_and(edges, cv2.bitwise_not(jaws_halo))
-        density = cv2.blur((edges > 0).astype(np.float32), (25, 25))
 
-        mask = ((density > 0.105) & (jaws_halo == 0)).astype(np.uint8) * 255
-        # Focus on the reachable tabletop corridor in front of the jaws (ignore sleeve/body on far left & cables on right)
-        mask[:, : int(w * 0.24)] = 0
-        mask[:, int(w * 0.88) :] = 0
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+        # 1) Mask ONLY the physical black gripper jaw silhouettes at bottom-left/right so dark printed ink on the cube
+        # in the center of the image is NEVER erased or split!
+        left_poly = np.array([[0, int(0.54 * h) - y0], [int(0.36 * w), int(0.56 * h) - y0], [int(0.35 * w), rh], [0, rh]], np.int32)
+        right_poly = np.array([[rw, int(0.54 * h) - y0], [int(0.64 * w), int(0.56 * h) - y0], [int(0.65 * w), rh], [rw, rh]], np.int32)
+        poly_zone = np.zeros((rh, rw), dtype=np.uint8)
+        cv2.fillPoly(poly_zone, [left_poly, right_poly], 255)
+        poly_zone[int(0.80 * h) - y0 :, :] = 255
+        jaws = ((gray < 55) & (poly_zone > 0)).astype(np.uint8) * 255
+        jaws_halo = cv2.dilate(jaws, np.ones((13, 13), np.uint8))
+
+        # 2) Solid mid-tone 3D shaded paper body: kills flat bright white desk (>170), flat dark shadow (<38),
+        # and thin 1px shadow-border ramps (via 5x5 open), while preserving the crumpled cube in light OR shadow!
+        midtone = ((gray >= 38) & (gray <= 170) & (jaws_halo == 0)).astype(np.uint8) * 255
+        midtone_solid = cv2.morphologyEx(midtone, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        midtone_body = cv2.morphologyEx(midtone_solid, cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
+
+        # 3) Suppress false edges along the outer rim of large robot-arm shadows (>2200 px),
+        # while keeping compact dark ink/creases on the cube (<1500 px)!
+        shadow_dark = (gray < 38).astype(np.uint8) * 255
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(shadow_dark, connectivity=8)
+        big_shadow = np.zeros_like(shadow_dark)
+        for lbl in range(1, n_lbl):
+            if stats[lbl, cv2.CC_STAT_AREA] > 2200:
+                big_shadow[labels == lbl] = 255
+        shadow_edge_band = cv2.morphologyEx(big_shadow, cv2.MORPH_GRADIENT, np.ones((7, 7), np.uint8))
+
+        clahe_gray = self._clahe.apply(gray)
+        edges = cv2.Canny(clahe_gray, 45, 130)
+        edges[jaws_halo > 0] = 0
+        edges[shadow_edge_band > 0] = 0
+        edens = cv2.blur((edges > 0).astype(np.float32), (25, 25))
+        mdens = cv2.blur((midtone_body > 0).astype(np.float32), (25, 25))
+
+        mask = ((edens > 0.055) & (mdens > 0.22) & (jaws_halo == 0)).astype(np.uint8) * 255
+        # Focus on the reachable tabletop corridor in front of the jaws
+        mask[:, : int(w * 0.22)] = 0
+        mask[:, int(w * 0.86) :] = 0
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((21, 21), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out: list[Detection] = []
-        min_area = 0.0028 * w * h
-        max_area = 0.14 * w * h
+        min_area = 0.0022 * w * h
+        max_area = 0.16 * w * h
         for c in contours:
             area = cv2.contourArea(c)
             if not (min_area <= area <= max_area):
                 continue
             x, y, bw, bh = cv2.boundingRect(c)
-            if bw > 0.36 * w or bh > 0.36 * h:
+            if bw > 0.42 * w or bh > 0.42 * h:
                 continue
             aspect = bh / max(1.0, float(bw))
-            if not (0.45 <= aspect <= 2.2):
+            if not (0.45 <= aspect <= 2.3):
                 continue
             gy = y + y0
             cx = x + bw * 0.5
@@ -325,12 +348,14 @@ class OfflineVisionEngine:
             ox = max(-1.0, min(1.0, (cx - w * 0.5) / (w * 0.5)))
             oy = max(-1.0, min(1.0, (cy - h * 0.5) / (h * 0.5)))
             size = max(0.0, min(1.0, bw / float(w)))
-            mean_d = float(density[y : y + bh, x : x + bw].mean())
-            conf = min(0.96, 0.58 + mean_d * 1.9)
+            mean_e = float(edens[y : y + bh, x : x + bw].mean())
+            mean_m = float(mdens[y : y + bh, x : x + bw].mean())
+            conf = min(0.97, 0.50 + mean_e * 2.0 + mean_m * 0.35)
             out.append(Detection("paper", (x, gy, x + bw, gy + bh), ox, oy, size, conf))
-        # Prefer compact objects closest to the jaw sweet-spot (u=315, v=345)
+        # Prefer compact textured cubes near the jaw corridor center
         out.sort(
-            key=lambda d: d.conf / (1.0 + math.hypot((d.box[0] + d.box[2]) * 0.5 - 315.0, (d.box[1] + d.box[3]) * 0.5 - 345.0) / 180.0),
+            key=lambda d: (d.conf * (min((d.box[2] - d.box[0]) * (d.box[3] - d.box[1]), 12000) ** 0.35))
+            / (1.0 + math.hypot((d.box[0] + d.box[2]) * 0.5 - 320.0, (d.box[1] + d.box[3]) * 0.5 - 270.0) / 220.0),
             reverse=True,
         )
         return out

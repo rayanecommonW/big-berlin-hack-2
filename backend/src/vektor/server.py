@@ -322,7 +322,11 @@ class VektorRuntime:
                 self.vision.status_banner = "Scanning desk -> centering jaws -> clamping paper cube..."
                 self.emit("log", level="info", text="Grabbing paper from table before scanning behind table...")
                 grab_res = await self.arm.grab_paper_from_table(self.vision)
-                self.vision.status_banner = f"PAPER GRABBED (w={grab_res['gripper']['width_mm']}mm) -> SWINGING TO REAR VIEW"
+                lw = grab_res["gripper"].get("lifted_width_mm", grab_res["gripper"].get("width_mm", 0.0))
+                if grab_res.get("holding"):
+                    self.vision.status_banner = f"CUBE GRABBED (free-air w={lw}mm) -> SWINGING TO REAR VIEW"
+                else:
+                    self.vision.status_banner = f"NO CUBE IN JAWS (free-air w={lw}mm) -> HOLDING"
             elif self.mission in ("throw_person", "throw_bin", "track_only"):
                 await self.arm.go_scan_pose(
                     pan_deg=self.arm.current_pan_deg(), tilt_deg=0.0, speed=0.62, rear=self.arm.rear_mode
@@ -430,8 +434,10 @@ class VektorRuntime:
                     )
                 )
 
-                # Clear one-shot user_cmd after acting unless it's a fake-throw modifier
-                if pending_cmd and not any(w in cmd_low for w in ("fake", "dry", "practice", "mime")):
+                # Clear one-shot user_cmd after acting unless it's a throw-style modifier (fake/high/cloche/flat)
+                if pending_cmd and not any(
+                    w in cmd_low for w in ("fake", "dry", "practice", "mime", "high", "lob", "arc", "cloche", "flat")
+                ):
                     pending_cmd = ""
 
                 # Execute the decided robotic action
@@ -455,10 +461,14 @@ class VektorRuntime:
                     self.emit("log", level="info", text="Waiting for paper ball in gripper jaws (place paper & press Close/Confirm)")
                     break
                 elif dec.action == "scan":
-                    if dec.pan_delta_deg != 0:
-                        self.scan_dir = 1 if dec.pan_delta_deg > 0 else -1
-                        await self.arm.step_pan_tilt(dec.pan_delta_deg, 0.0, speed=0.8)
-                    await asyncio.sleep(0.24)
+                    # Smooth continuous sweep across [-70°, +70°]; only flip scan_dir at real boundaries!
+                    if slm_pan_deg >= 58.0:
+                        self.scan_dir = -1
+                    elif slm_pan_deg <= -58.0:
+                        self.scan_dir = 1
+                    step_deg = abs(dec.pan_delta_deg or 18) * self.scan_dir
+                    await self.arm.step_pan_tilt(step_deg, 0.0, speed=0.82)
+                    await asyncio.sleep(0.26)
                 elif dec.action == "track":
                     await self.arm.step_pan_tilt(dec.pan_delta_deg, dec.tilt_delta_deg, speed=0.92)
                     await asyncio.sleep(0.22)
@@ -476,8 +486,13 @@ class VektorRuntime:
                             f"d={stereo.get('depth_m')}m -> LAUNCHING!"
                         )
                     dry = dec.throw_style == "fake"
+                    eff_style = (
+                        "high"
+                        if (not dry and any(w in cmd_low for w in ("high", "lob", "arc", "cloche")))
+                        else dec.throw_style
+                    )
                     res = await self.arm.execute_throw(
-                        pan_deg=self.arm.current_pan_deg(), style=dec.throw_style, dry=dry, behind=self.arm.rear_mode
+                        pan_deg=self.arm.current_pan_deg(), style=eff_style, dry=dry, behind=self.arm.rear_mode
                     )
                     self.emit("throw_complete", **res)
                     await self.ch.record_throw(

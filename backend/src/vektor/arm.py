@@ -65,7 +65,7 @@ THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0
 # right on the steep upward-backward "en cloche" (+45°..+60°) rainbow arc!
 BACK_WINDUP_DEG = [-12.0, -4.0, 26.0, 0.0, 20.0, 0.0]  # j2..j7 (cocked forward, clears laptop >12 cm)
 BACK_END_DEG = [-56.0, -56.0, -48.0, 0.0, -44.0, 0.0]  # j2..j7 (full-power high catapult whip over base)
-BACK_RELEASE_TIMING = {"high": 0.052, "normal": 0.068, "flat": 0.098, "fake": 0.068}
+BACK_RELEASE_TIMING = {"high": 0.062, "normal": 0.074, "flat": 0.090, "fake": 0.074}
 
 
 class VektorArm:
@@ -558,79 +558,155 @@ class VektorArm:
         self.last_stereo = result
         return result
 
+    async def _sample_paper_pixel(self, vision: OfflineVisionEngine, frames: int = 12) -> tuple[float, float, float] | None:
+        """Sample multiple live vision frames and return median (u, v, best_conf) for paper detection."""
+        us: list[float] = []
+        vs: list[float] = []
+        best_conf = 0.0
+        for _ in range(frames):
+            await asyncio.sleep(0.055)
+            p_cur = vision.get_packet()
+            if p_cur.visible and p_cur.target_type == "paper" and p_cur.pixel_center:
+                us.append(float(p_cur.pixel_center[0]))
+                vs.append(float(p_cur.pixel_center[1]))
+                best_conf = max(best_conf, float(p_cur.conf))
+        if not us:
+            return None
+        return float(np.median(us)), float(np.median(vs)), best_conf
+
+    def _solve_hover_and_grasp(self, target_xy: list[float], q_seed: np.ndarray) -> tuple[bool, np.ndarray, bool, np.ndarray]:
+        """Solve 7-DoF radial downward IK for hover (z=0.115 m) and safe no-table-contact grasp (z=0.032 m)."""
+        r_xy = max(1e-4, math.hypot(target_xy[0], target_xy[1]))
+        approach_down = np.array([0.14 * target_xy[0] / r_xy, 0.14 * target_xy[1] / r_xy, -0.990], dtype=float)
+        ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=approach_down, q_seed=q_seed)
+        if not ok_h:
+            ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=None, q_seed=q_seed)
+        if ok_h:
+            # Safe calibrated grasp height z=0.032 m: straddles paper cube equator cleanly WITHOUT hitting the table!
+            ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.032], approach=approach_down, q_seed=q_hover)
+        else:
+            ok_g, q_grasp = False, q_seed
+        return ok_h, q_hover, ok_g, q_grasp
+
     async def grab_paper_from_table(self, vision: OfflineVisionEngine) -> dict:
-        """Look straight down at table, IBVS-center paper dead between the open jaws, grasp at desk level, swing rear."""
+        """Look straight down at table, run 2-stage closed-loop IBVS centering at hover, grasp safely at z=0.032 m, verify in free air, and retry once if empty."""
         prev_mode = vision.target_mode
         vision.target_mode = "paper"
         try:
             await self.set_gripper(1.0, label="open_for_paper")
             await self.move_joints(np.radians(TABLE_LOOK_POSE_DEG), speed=0.55, label="scanning_table_paper")
-            await asyncio.sleep(0.65)
-            pkt = vision.get_packet()
+            await asyncio.sleep(0.18)
+            sample = await self._sample_paper_pixel(vision, frames=14)
             T = self.tcp_matrix()
-            # Empirically calibrated Image-Based Visual Servoing (IBVS) around the visible open jaws (u=320, v=345)
             base_xy = [float(T[0, 3]), float(T[1, 3])] if T is not None else [0.0, 0.20]
             target_xy = [round(base_xy[0], 3), round(base_xy[1], 3)]
+            best_conf = 0.72
             found_vision = False
-            if pkt.visible and pkt.target_type == "paper" and pkt.pixel_center:
-                u, v = pkt.pixel_center
-                # Empirically verified on hardware (proof_1_open_around_cube.jpg + proof_2_CUBE_LIFTED_IN_JAWS.jpg):
-                # (u_sweet=305, v_sweet=280) puts the cube dead-center (dx=+0.00) between the serrated jaws closer to base!
+            if sample is not None:
+                u, v, best_conf = sample
                 dx = max(-0.09, min(0.09, (u - 305.0) * 0.00031))
-                dy = max(-0.09, min(0.07, (280.0 - v) * 0.00031))
+                dy = max(-0.09, min(0.08, (280.0 - v) * 0.00031))
                 tx = max(-0.18, min(0.18, base_xy[0] + dx))
-                ty = max(0.13, min(0.28, base_xy[1] + dy))
+                ty = max(0.13, min(0.29, base_xy[1] + dy))
                 target_xy = [round(tx, 3), round(ty, 3)]
                 found_vision = True
+                log.info("Stage-1 table look lock: pixel=(%.1f, %.1f) -> target_xy=%s", u, v, target_xy)
 
-            # Project paper onto the 3D simulation desk immediately before descending!
             self.last_paper_3d = {
                 "pos": [target_xy[0], target_xy[1], 0.026],
-                "conf": round(pkt.conf if found_vision else 0.72, 2),
+                "conf": round(best_conf, 2),
                 "state": "on_table",
                 "found_by_vision": found_vision,
                 "timestamp": time.time(),
             }
 
-            # Radial downward approach so 7-DoF IK solves 100% cleanly across the entire reachable desk
-            r_xy = max(1e-4, math.hypot(target_xy[0], target_xy[1]))
-            approach_down = np.array([0.14 * target_xy[0] / r_xy, 0.14 * target_xy[1] / r_xy, -0.990], dtype=float)
-            ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=approach_down, q_seed=self.q())
-            if not ok_h:
-                ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=None, q_seed=self.q())
+            g_res: dict = {"holding": False, "width_mm": 0.0, "lifted_width_mm": 0.0}
+            attempts = 0
+            for attempt in range(2):
+                attempts = attempt + 1
+                ok_h, q_hover, ok_g, q_grasp = self._solve_hover_and_grasp(target_xy, self.q())
+                if not (ok_h and ok_g):
+                    break
 
-            if ok_h:
                 await self.move_joints(q_hover, speed=0.50, label="hovering_paper")
-                # Safe calibrated grasp height z=0.032 m: straddles paper cube equator cleanly WITHOUT hitting the table!
-                ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.032], approach=approach_down, q_seed=q_hover)
-            else:
-                ok_g, q_grasp = False, self.q()
+                # Stage 2: Closed-loop IBVS centering right above the cube at hover (z=0.115 m)!
+                # Empirically verified in cal_2_hover.jpg -> proof_2_CUBE_LIFTED_IN_JAWS.jpg:
+                # cube dead-on (u_hover=320, v_hover=235) at z=0.115 m lands dead-between the jaws at z=0.032 m!
+                for refine_idx in range(2):
+                    await asyncio.sleep(0.14)
+                    h_sample = await self._sample_paper_pixel(vision, frames=9)
+                    if h_sample is None:
+                        break
+                    uh, vh, h_conf = h_sample
+                    best_conf = max(best_conf, h_conf)
+                    found_vision = True
+                    err_u = uh - 320.0
+                    err_v = 235.0 - vh
+                    log.info(
+                        "Hover IBVS iter %d (attempt %d): pixel=(%.1f, %.1f) err=(%+.1f, %+.1f)px target_xy=%s",
+                        refine_idx + 1,
+                        attempts,
+                        uh,
+                        vh,
+                        err_u,
+                        err_v,
+                        target_xy,
+                    )
+                    if abs(err_u) <= 20.0 and abs(err_v) <= 24.0:
+                        break
+                    # Damped pixel-to-metre step at z=0.115 m (~0.21 mm/px), clamped to 3.5 cm per step
+                    cx = max(-0.035, min(0.035, err_u * 0.00021))
+                    cy = max(-0.035, min(0.035, err_v * 0.00021))
+                    cand_xy = [
+                        round(max(-0.18, min(0.18, target_xy[0] + cx)), 3),
+                        round(max(0.13, min(0.29, target_xy[1] + cy)), 3),
+                    ]
+                    ok_h2, q_hover2, ok_g2, q_grasp2 = self._solve_hover_and_grasp(cand_xy, q_hover)
+                    if ok_h2 and ok_g2:
+                        target_xy = cand_xy
+                        q_hover, q_grasp = q_hover2, q_grasp2
+                        await self.move_joints(q_hover, speed=0.45, label="hovering_paper")
+                    else:
+                        break
 
-            if ok_h and ok_g:
+                self.last_paper_3d = {
+                    "pos": [target_xy[0], target_xy[1], 0.026],
+                    "conf": round(best_conf, 2),
+                    "state": "on_table",
+                    "found_by_vision": found_vision,
+                    "timestamp": time.time(),
+                }
+
                 await self.move_joints(q_grasp, speed=0.34, label="descending_paper", check_clearance=False)
                 g_res = await self.grasp()
                 await self.move_joints(q_hover, speed=0.46, label="lifting_paper", check_clearance=False)
-                await asyncio.sleep(0.20)
-                # Verify real in-air grip width (no table stall!) — width_mm > 6 mm in free air confirms real cube held
+                await asyncio.sleep(0.22)
+                # Verify real in-air grip width (no table stall!) — >= 8 mm on live cube (sim stalls at ~6.8 mm)
                 lifted_w = round(self.gripper_open() * GRIPPER_MAX_WIDTH * 1000.0, 1)
                 g_res["lifted_width_mm"] = lifted_w
-                self.holding = lifted_w >= 6.0
+                min_hold_mm = 6.0 if self.bus.mode == "sim" else 8.0
+                self.holding = lifted_w >= min_hold_mm
+                log.info("Attempt %d lifted free-air grip width: %.1f mm (holding=%s)", attempts, lifted_w, self.holding)
+                if self.holding:
+                    break
+                if attempt == 0:
+                    log.warning("Empty jaws after lift (%.1f mm) — opening gripper & retrying closed-loop hover lock!", lifted_w)
+                    await self.set_gripper(1.0, label="open_for_paper")
+                    await asyncio.sleep(0.18)
+
+            if self.holding:
                 self.last_paper_3d = {
                     "pos": [target_xy[0], target_xy[1], 0.025],
-                    "conf": round(pkt.conf if found_vision else 0.72, 2),
+                    "conf": round(best_conf, 2),
                     "state": "in_gripper",
                     "found_by_vision": found_vision,
                     "timestamp": time.time(),
                 }
             else:
-                # Safe fallback: move to pickup ready so user can tap paper into jaws
-                await self.go_pickup_ready(speed=0.52)
-                await asyncio.sleep(0.4)
-                g_res = await self.grasp()
                 self.last_paper_3d = {
-                    "pos": [target_xy[0], target_xy[1], 0.10],
-                    "conf": 0.72,
-                    "state": "in_gripper",
+                    "pos": [target_xy[0], target_xy[1], 0.026],
+                    "conf": round(best_conf, 2),
+                    "state": "on_table",
                     "found_by_vision": found_vision,
                     "timestamp": time.time(),
                 }
@@ -642,6 +718,7 @@ class VektorArm:
                 "ok": True,
                 "found_by_vision": found_vision,
                 "table_xy": target_xy,
+                "attempts": attempts,
                 "gripper": g_res,
                 "holding": self.is_holding_paper,
             }
