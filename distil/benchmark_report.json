@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-11-28T16:11:40Z",
-  "run_id": "bench-1795882266",
+  "generated_at": "2026-11-28T16:42:19Z",
+  "run_id": "bench-1795884020",
   "dataset_id": "40b1de19-df14-4f80-a399-0c9fa227433b",
   "teacher": {
     "model": "zai.glm-5.3-low-thinking",
@@ -10,6 +10,30 @@
   },
   "models": [
     {
+      "variant": "distil_tuned",
+      "name": "vektor-policy-0.8b",
+      "n_rows": 120,
+      "exact_pct": 80.0,
+      "action_pct": 93.3,
+      "json_pct": 100.0,
+      "safety_pct": 99.2,
+      "p50_ms": 282.0,
+      "p95_ms": 316.6,
+      "avg_tps": 103.0
+    },
+    {
+      "variant": "distil_tuned_2b",
+      "name": "vektor-policy-2b",
+      "n_rows": 120,
+      "exact_pct": 86.7,
+      "action_pct": 95.0,
+      "json_pct": 100.0,
+      "safety_pct": 98.3,
+      "p50_ms": 401.1,
+      "p95_ms": 439.2,
+      "avg_tps": 72.0
+    },
+    {
       "variant": "base_model",
       "name": "Qwen3.5-0.8B-base",
       "n_rows": 120,
@@ -17,9 +41,9 @@
       "action_pct": 32.5,
       "json_pct": 97.5,
       "safety_pct": 83.3,
-      "p50_ms": 270.0,
-      "p95_ms": 345.4,
-      "avg_tps": 105.9
+      "p50_ms": 277.2,
+      "p95_ms": 322.5,
+      "avg_tps": 103.9
     },
     {
       "variant": "teacher_cloud",
