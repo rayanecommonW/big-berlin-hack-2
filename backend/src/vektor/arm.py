@@ -632,7 +632,8 @@ class VektorArm:
                 # Stage 2: Closed-loop IBVS centering right above the cube at hover (z=0.115 m)!
                 # Empirically verified in cal_2_hover.jpg -> proof_2_CUBE_LIFTED_IN_JAWS.jpg:
                 # cube dead-on (u_hover=320, v_hover=235) at z=0.115 m lands dead-between the jaws at z=0.032 m!
-                for refine_idx in range(2):
+                prev_err_u: float | None = None
+                for refine_idx in range(3):
                     await asyncio.sleep(0.14)
                     h_sample = await self._sample_paper_pixel(vision, frames=9)
                     if h_sample is None:
@@ -652,7 +653,12 @@ class VektorArm:
                         err_v,
                         target_xy,
                     )
-                    if abs(err_u) <= 20.0 and abs(err_v) <= 24.0:
+                    # Reject impossible single-step horizontal jumps (e.g., shadow artifact far off to the left)
+                    if prev_err_u is not None and abs(err_u - prev_err_u) > 110.0 and abs(err_u) > 95.0:
+                        log.warning("Ignoring sudden hover IBVS jump err_u=%+.1fpx (prev=%+.1fpx)", err_u, prev_err_u)
+                        break
+                    prev_err_u = err_u
+                    if abs(err_u) <= 18.0 and abs(err_v) <= 22.0:
                         break
                     # Damped pixel-to-metre step at z=0.115 m (~0.21 mm/px), clamped to 3.5 cm per step
                     cx = max(-0.035, min(0.035, err_u * 0.00021))

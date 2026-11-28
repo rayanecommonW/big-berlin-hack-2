@@ -299,38 +299,38 @@ class OfflineVisionEngine:
         jaws = ((gray < 55) & (poly_zone > 0)).astype(np.uint8) * 255
         jaws_halo = cv2.dilate(jaws, np.ones((13, 13), np.uint8))
 
-        # 2) Solid mid-tone 3D shaded paper body: kills flat bright white desk (>170), flat dark shadow (<38),
-        # and thin 1px shadow-border ramps (via 5x5 open), while preserving the crumpled cube in light OR shadow!
-        midtone = ((gray >= 38) & (gray <= 170) & (jaws_halo == 0)).astype(np.uint8) * 255
-        midtone_solid = cv2.morphologyEx(midtone, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        midtone_body = cv2.morphologyEx(midtone_solid, cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
-
-        # 3) Suppress false edges along the outer rim of large robot-arm shadows (>2200 px),
-        # while keeping compact dark ink/creases on the cube (<1500 px)!
-        shadow_dark = (gray < 38).astype(np.uint8) * 255
+        # 2) Suppress false edges along the outer rim & cable protrusions of large robot-arm shadows (>2000 px),
+        # while keeping compact dark printed ink/creases on the cube (<1500 px)!
+        shadow_dark = (gray < 50).astype(np.uint8) * 255
         n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(shadow_dark, connectivity=8)
         big_shadow = np.zeros_like(shadow_dark)
         for lbl in range(1, n_lbl):
-            if stats[lbl, cv2.CC_STAT_AREA] > 2200:
+            if stats[lbl, cv2.CC_STAT_AREA] > 2000:
                 big_shadow[labels == lbl] = 255
-        shadow_edge_band = cv2.morphologyEx(big_shadow, cv2.MORPH_GRADIENT, np.ones((7, 7), np.uint8))
+        shadow_edge_band = cv2.morphologyEx(big_shadow, cv2.MORPH_GRADIENT, np.ones((11, 11), np.uint8))
 
         clahe_gray = self._clahe.apply(gray)
-        edges = cv2.Canny(clahe_gray, 45, 130)
+        edges = cv2.Canny(clahe_gray, 42, 125)
         edges[jaws_halo > 0] = 0
         edges[shadow_edge_band > 0] = 0
         edens = cv2.blur((edges > 0).astype(np.float32), (25, 25))
-        mdens = cv2.blur((midtone_body > 0).astype(np.float32), (25, 25))
 
-        mask = ((edens > 0.055) & (mdens > 0.22) & (jaws_halo == 0)).astype(np.uint8) * 255
+        # 3) Paper body: solid mid-tone 3D shaded paper (42..174 outside arm shadow) OR bright textured sticker face!
+        midtone = ((gray >= 42) & (gray <= 174) & (jaws_halo == 0) & (big_shadow == 0)).astype(np.uint8) * 255
+        midtone_solid = cv2.morphologyEx(midtone, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        bright_tex = ((gray > 140) & (edens > 0.085) & (jaws_halo == 0) & (shadow_edge_band == 0)).astype(np.uint8) * 255
+        paper_body = cv2.morphologyEx(cv2.bitwise_or(midtone_solid, bright_tex), cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
+        mdens = cv2.blur((paper_body > 0).astype(np.float32), (25, 25))
+
+        mask = ((edens > 0.055) & (mdens > 0.24) & (jaws_halo == 0)).astype(np.uint8) * 255
         # Focus on the reachable tabletop corridor in front of the jaws
-        mask[:, : int(w * 0.22)] = 0
+        mask[:, : int(w * 0.24)] = 0
         mask[:, int(w * 0.86) :] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((21, 21), np.uint8))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out: list[Detection] = []
-        min_area = 0.0022 * w * h
+        min_area = 0.0025 * w * h
         max_area = 0.16 * w * h
         for c in contours:
             area = cv2.contourArea(c)
@@ -342,6 +342,12 @@ class OfflineVisionEngine:
             aspect = bh / max(1.0, float(bw))
             if not (0.45 <= aspect <= 2.3):
                 continue
+            # Reject protruding arm-cable shadows whose interior is mostly dark arm shadow with low mid-tone body
+            patch_g = gray[y : y + bh, x : x + bw]
+            sh_frac = float((big_shadow[y : y + bh, x : x + bw] > 0).mean())
+            mid_frac = float(((patch_g >= 55) & (patch_g <= 170)).mean())
+            if sh_frac > 0.55 and mid_frac < 0.22:
+                continue
             gy = y + y0
             cx = x + bw * 0.5
             cy = gy + bh * 0.5
@@ -352,10 +358,10 @@ class OfflineVisionEngine:
             mean_m = float(mdens[y : y + bh, x : x + bw].mean())
             conf = min(0.97, 0.50 + mean_e * 2.0 + mean_m * 0.35)
             out.append(Detection("paper", (x, gy, x + bw, gy + bh), ox, oy, size, conf))
-        # Prefer compact textured cubes near the jaw corridor center
+        # Prefer larger compact textured cubes near the jaw corridor center
         out.sort(
-            key=lambda d: (d.conf * (min((d.box[2] - d.box[0]) * (d.box[3] - d.box[1]), 12000) ** 0.35))
-            / (1.0 + math.hypot((d.box[0] + d.box[2]) * 0.5 - 320.0, (d.box[1] + d.box[3]) * 0.5 - 270.0) / 220.0),
+            key=lambda d: (d.conf * (min((d.box[2] - d.box[0]) * (d.box[3] - d.box[1]), 12000) ** 0.45))
+            / (1.0 + math.hypot((d.box[0] + d.box[2]) * 0.5 - 320.0, (d.box[1] + d.box[3]) * 0.5 - 255.0) / 200.0),
             reverse=True,
         )
         return out
