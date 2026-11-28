@@ -1,30 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  Activity,
-  Camera,
-  Cpu,
-  Crosshair,
-  Database,
-  Eye,
-  Hand,
-  Home,
-  OctagonAlert,
-  Play,
-  Power,
-  Radar,
-  Scan,
-  Send,
-  Shield,
-  Sliders,
-  Square,
-  Target,
-} from 'lucide-react';
 import { ArmTwin3D } from './components/ArmTwin3D';
 import { BenchmarkLab } from './components/BenchmarkLab';
 import { ClickHouseDeck } from './components/ClickHouseDeck';
 import type { ClickHouseSummary, DecisionLog, RobotSnapshot, SystemEvent } from './types';
 
-type Tab = 'deck' | 'distil' | 'clickhouse';
+type Tab = 'control' | 'models' | 'telemetry';
+type RailMode = 'autonomous' | 'manual';
 
 async function postJson(url: string, body?: object) {
   const r = await fetch(url, {
@@ -35,8 +16,17 @@ async function postJson(url: string, body?: object) {
   return r.json();
 }
 
+function formatActivity(raw?: string): string {
+  if (!raw || raw === 'idle') return 'Idle';
+  return raw
+    .split('_')
+    .map((word, idx) => (idx === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word))
+    .join(' ');
+}
+
 export function App() {
-  const [tab, setTab] = useState<Tab>('deck');
+  const [tab, setTab] = useState<Tab>('control');
+  const [railMode, setRailMode] = useState<RailMode>('autonomous');
   const [urdfUrl, setUrdfUrl] = useState('/assets/arm/vektor_arm.urdf');
   const [snapshot, setSnapshot] = useState<RobotSnapshot | null>(null);
   const [decisions, setDecisions] = useState<DecisionLog[]>([]);
@@ -48,7 +38,7 @@ export function App() {
   const [manualPan, setManualPan] = useState(0);
   const [manualTilt, setManualTilt] = useState(0);
   const [rearMode, setRearMode] = useState(true);
-  const [throwStyle, setThrowStyle] = useState<'flat' | 'normal' | 'high' | 'fake'>('normal');
+  const [throwStyle, setThrowStyle] = useState<'flat' | 'normal' | 'high' | 'fake'>('high');
   const [camKey, setCamKey] = useState(1);
 
   const refreshClickHouse = useCallback(async () => {
@@ -56,7 +46,7 @@ export function App() {
       const r = await fetch('/api/analytics/clickhouse');
       if (r.ok) setClickhouse(await r.json());
     } catch {
-      /* ignore */
+      /* ignore transient fetch failure */
     }
   }, []);
 
@@ -93,7 +83,7 @@ export function App() {
             }
           }
         } catch {
-          /* ignore malformed frame */
+          /* ignore malformed websocket frame */
         }
       };
     };
@@ -159,455 +149,511 @@ export function App() {
     await postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt, rear });
   };
 
+  const targetDepth = t3d?.depth_m ?? vis?.pinhole_depth_m ?? null;
+
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand-group">
-          <div className="brand-mark">VK</div>
-          <div className="brand-title">
-            <strong>VEKTOR</strong>
-            <span>OFFLINE EDGE-DISTILLED 7-DoF AUTONOMOUS THROWER</span>
-          </div>
+    <div className="shell">
+      <header className="header">
+        <div className="header-left">
+          <div className="wordmark">Vektor</div>
+          <nav className="nav" aria-label="Workspace views">
+            <button
+              className={`nav-link ${tab === 'control' ? 'active' : ''}`}
+              onClick={() => setTab('control')}
+            >
+              Control
+            </button>
+            <button
+              className={`nav-link ${tab === 'models' ? 'active' : ''}`}
+              onClick={() => setTab('models')}
+            >
+              Model comparison
+            </button>
+            <button
+              className={`nav-link ${tab === 'telemetry' ? 'active' : ''}`}
+              onClick={() => setTab('telemetry')}
+            >
+              Telemetry
+            </button>
+          </nav>
         </div>
 
-        <nav className="nav-tabs" aria-label="Workspace Views">
-          <button className={`nav-tab ${tab === 'deck' ? 'active' : ''}`} onClick={() => setTab('deck')}>
-            <Radar size={14} /> Command Deck
-          </button>
-          <button className={`nav-tab ${tab === 'distil' ? 'active' : ''}`} onClick={() => setTab('distil')}>
-            <Cpu size={14} /> Distil Labs Lab
-          </button>
-          <button className={`nav-tab ${tab === 'clickhouse' ? 'active' : ''}`} onClick={() => setTab('clickhouse')}>
-            <Database size={14} /> ClickHouse &amp; Security
-          </button>
-        </nav>
+        <div className="header-right">
+          <div className="status-group">
+            <span className="status-item">
+              <span className={`status-dot ${wsOnline && snapshot?.connected ? 'on' : ''}`} />
+              {snapshot?.mode === 'real' ? 'Arm live' : 'Simulation'}
+            </span>
+            <span className="status-item">
+              <span className={`status-dot ${auto?.tuned_online ? 'on' : ''}`} />
+              {auto?.tuned_online ? 'Model ready' : 'Model loading'}
+            </span>
+            <span className="status-item">
+              <span className={`status-dot ${auto?.clickhouse_online ? 'on' : ''}`} />
+              ClickHouse
+            </span>
+          </div>
 
-        <div className="topbar-right">
-          <span className={`pill ${wsOnline && snapshot?.connected ? 'ok' : 'warn'}`}>
-            <span className="dot" />
-            {snapshot?.mode === 'real' ? 'ARM LIVE' : 'DIGITAL TWIN'}
-          </span>
-          <span className={`pill ${auto?.tuned_online ? 'cyan' : 'warn'}`}>
-            <span className="dot" />
-            {auto?.tuned_online ? 'SLM OFFLINE READY' : 'SLM LOADING'}
-          </span>
-          <span className={`pill ${auto?.clickhouse_online ? 'ok' : 'warn'}`}>
-            <span className="dot" />
-            CH
-          </span>
+          <span className="header-divider" />
+
           <button
-            className="btn"
-            style={{ padding: '6px 10px' }}
+            className="btn btn-quiet"
             onClick={() => void postJson('/api/torque', { enable: !snapshot?.torque })}
-            title="Toggle servo torque"
           >
-            <Power size={13} color={snapshot?.torque ? 'var(--accent-mint)' : 'var(--text-muted)'} />
-            {snapshot?.torque ? 'Torque ON' : 'Torque OFF'}
+            {snapshot?.torque ? 'Torque on' : 'Torque off'}
           </button>
-          <button className="estop-btn" onClick={() => void postJson('/api/stop')} title="Emergency Stop (Esc)">
-            <OctagonAlert size={14} /> E-STOP
+
+          <button
+            className="btn btn-stop"
+            onClick={() => void postJson('/api/stop')}
+            title="Stop arm immediately (Esc)"
+          >
+            Stop <span className="kbd">Esc</span>
           </button>
         </div>
       </header>
 
-      <main className="workspace">
-        {tab === 'deck' && (
-          <div className="deck-grid">
-            {/* LEFT COLUMN: Mission Control + Gripper + Joint Health */}
-            <div className="col-stack">
-              <section className="card">
-                <div className="card-head">
-                  <div className="card-title">
-                    <Target size={14} color="var(--accent-coral)" /> Autonomous Demo Missions
-                  </div>
-                  <span className={`pill ${auto?.running ? 'coral' : ''}`}>
-                    {auto?.running ? auto.mission.toUpperCase() : 'STANDBY'}
+      {tab === 'control' ? (
+        <main className="main">
+          <div className="deck">
+            {/* Left rail: Missions and direct arm controls */}
+            <aside className="rail rail-left">
+              <section className="pane-section">
+                <div className="pane-head">
+                  <h2 className="pane-title">Control</h2>
+                  <span className="pane-meta">
+                    {auto?.running ? formatActivity(auto.mission) : formatActivity(snapshot?.activity)}
                   </span>
                 </div>
-                <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {/* Target Direction Switcher: Behind Table (-Y) vs Across Table (+Y) */}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Target Zone:</span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <button
-                        className={`btn ${rearMode ? 'btn-primary' : ''}`}
-                        style={{ padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => void switchViewDirection(true)}
-                      >
-                        Behind Table (-Y)
-                      </button>
-                      <button
-                        className={`btn ${!rearMode ? 'btn-cyan' : ''}`}
-                        style={{ padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => void switchViewDirection(false)}
-                      >
-                        Front (+Y)
-                      </button>
-                    </div>
-                  </div>
 
-                  <div className="btn-grid-2">
-                    <button
-                      className="btn btn-coral"
-                      onClick={() => void launchMission('throw_person', '', true, false)}
-                    >
-                      <Play size={13} /> Find Face &amp; Throw
-                    </button>
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => void launchMission('throw_person', '', false, true)}
-                    >
-                      <Hand size={13} /> Grab Paper &amp; Throw
-                    </button>
-                    <button
-                      className="btn btn-cyan"
-                      onClick={() => void launchMission('track_only', '', true, false)}
-                    >
-                      <Radar size={13} /> Track &amp; Project 3D
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={() => void launchMission('throw_bin', '', true, false)}
-                    >
-                      <Crosshair size={13} /> Aim &amp; Throw Bin
-                    </button>
-                  </div>
-
-                  <div className="btn-grid-2">
-                    <button
-                      className="btn"
-                      onClick={() => void postJson('/api/arm/triangulate')}
-                      title="Shift wrist camera between 2 viewpoints to triangulate 3D face depth"
-                    >
-                      <Eye size={13} color="var(--accent-cyan)" /> 2-POV Stereo Depth
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={() => void postJson('/api/arm/grab_paper')}
-                      title="Scan desk for paper, grasp it, and return to rear view"
-                    >
-                      <Scan size={13} color="var(--accent-mint)" /> Grab Table Paper
-                    </button>
-                  </div>
-
-                  {auto?.running && (
-                    <button
-                      className="btn"
-                      style={{ borderColor: 'var(--accent-danger)', color: 'var(--accent-danger)' }}
-                      onClick={() => void postJson('/api/mission/stop')}
-                    >
-                      <Square size={12} /> Halt Active Mission
-                    </button>
-                  )}
-
-                  <form className="input-row" onSubmit={sendCustomCommand}>
-                    <input
-                      className="text-input"
-                      value={cmdInput}
-                      onChange={(e) => setCmdInput(e.target.value)}
-                      placeholder="NL override: 'fake throw', 'throw to bin', 'look left'..."
-                    />
-                    <button className="btn btn-cyan" type="submit" title="Send command to local Distil Labs SLM">
-                      <Send size={13} />
-                    </button>
-                  </form>
-
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
-                    <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Active Local Model:</span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <button
-                        className={`btn ${auto?.slm_variant !== 'base_model' ? 'btn-primary' : ''}`}
-                        style={{ padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => void switchVariant('distil_tuned')}
-                      >
-                        Distil Tuned
-                      </button>
-                      <button
-                        className={`btn ${auto?.slm_variant === 'base_model' ? 'btn-coral' : ''}`}
-                        style={{ padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => void switchVariant('base_model')}
-                      >
-                        Base Untrained
-                      </button>
-                    </div>
-                  </div>
+                <div className="segment" role="tablist" aria-label="Control mode">
+                  <button
+                    className={`segment-btn ${railMode === 'autonomous' ? 'active' : ''}`}
+                    onClick={() => setRailMode('autonomous')}
+                  >
+                    Autonomous
+                  </button>
+                  <button
+                    className={`segment-btn ${railMode === 'manual' ? 'active' : ''}`}
+                    onClick={() => setRailMode('manual')}
+                  >
+                    Manual
+                  </button>
                 </div>
               </section>
 
-              <section className="card">
-                <div className="card-head">
-                  <div className="card-title">
-                    <Sliders size={14} color="var(--accent-cyan)" /> Direct Arm &amp; Paper Controls
-                  </div>
-                  <span className={`pill ${snapshot?.gripper.holding ? 'ok' : ''}`}>
-                    {snapshot?.gripper.holding ? 'PAPER LOADED' : 'JAWS EMPTY'}
-                  </span>
-                </div>
-                <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="btn-grid-3">
-                    <button
-                      className="btn"
-                      onClick={() => void postJson('/api/arm/scan_pose', { pan_deg: 0, tilt_deg: 0, rear: rearMode })}
-                    >
-                      <Radar size={12} /> {rearMode ? 'Rear Scan' : 'Front Scan'}
-                    </button>
-                    <button className="btn" onClick={() => void postJson('/api/arm/home')}>
-                      <Home size={12} /> Ready Pose
-                    </button>
-                    <button className="btn" onClick={() => void postJson('/api/arm/pickup_ready')}>
-                      <Hand size={12} /> Load Paper
-                    </button>
-                  </div>
-                  <div className="btn-grid-3">
-                    <button
-                      className="btn btn-cyan"
-                      onClick={() => void postJson('/api/arm/rest', { release_after: false })}
-                      title="Gently fold arm into saved rest pose (holds softly)"
-                    >
-                      Park Rest
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={() => void postJson('/api/arm/rest', { release_after: true })}
-                      title="Gently fold arm to rest pose and release servo torque"
-                    >
-                      Park &amp; Relax
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={() => void postJson('/api/arm/rest/save')}
-                      title="Remember current arm pose as the safe physical rest position"
-                    >
-                      Save Rest
-                    </button>
-                  </div>
-                  <div className="btn-grid-3">
-                    <button className="btn" onClick={() => void postJson('/api/arm/gripper', { open: 1.0 })}>
-                      Open Jaws
-                    </button>
-                    <button className="btn" onClick={() => void postJson('/api/arm/grasp')}>
-                      Close / Grasp
-                    </button>
-                    <button
-                      className={`btn ${snapshot?.gripper.holding ? 'btn-primary' : ''}`}
-                      onClick={() => void postJson('/api/arm/paper_loaded', { holding: !snapshot?.gripper.holding })}
-                    >
-                      {snapshot?.gripper.holding ? 'Paper: YES' : 'Mark Loaded'}
-                    </button>
-                  </div>
+              {railMode === 'autonomous' ? (
+                <>
+                  <section className="pane-section">
+                    <div className="stack-sm">
+                      <button
+                        className="btn btn-solid btn-full"
+                        onClick={() => void launchMission('throw_person', 'high en cloche', false, true)}
+                      >
+                        Pick up paper and throw
+                      </button>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 2 }}>
-                    <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                      Pan ({manualPan}°)
-                      <input
-                        type="range"
-                        min={-70}
-                        max={70}
-                        value={manualPan}
-                        style={{ width: '100%' }}
-                        onChange={(e) => setManualPan(Number(e.target.value))}
-                        onMouseUp={() =>
-                          void postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt, rear: rearMode })
-                        }
-                      />
-                    </label>
-                    <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                      Tilt ({manualTilt}°)
-                      <input
-                        type="range"
-                        min={-25}
-                        max={25}
-                        value={manualTilt}
-                        style={{ width: '100%' }}
-                        onChange={(e) => setManualTilt(Number(e.target.value))}
-                        onMouseUp={() =>
-                          void postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt, rear: rearMode })
-                        }
-                      />
-                    </label>
-                  </div>
+                      <div className="grid-2">
+                        <button
+                          className="btn"
+                          onClick={() => void launchMission('throw_person', 'high en cloche', true, false)}
+                        >
+                          Find face and throw
+                        </button>
+                        <button
+                          className="btn"
+                          onClick={() => void launchMission('track_only', '', true, false)}
+                        >
+                          Track in 3D
+                        </button>
+                        <button
+                          className="btn"
+                          onClick={() => void launchMission('throw_bin', '', true, false)}
+                        >
+                          Throw to bin
+                        </button>
+                        <button
+                          className="btn"
+                          onClick={() => void postJson('/api/arm/grab_paper')}
+                        >
+                          Pick up paper
+                        </button>
+                      </div>
 
-                  <div className="input-row">
-                    <select
-                      className="select-input"
-                      value={throwStyle}
-                      onChange={(e) => setThrowStyle(e.target.value as 'flat' | 'normal' | 'high' | 'fake')}
-                    >
-                      <option value="flat">Flat Pass (close)</option>
-                      <option value="normal">Normal Arc (mid)</option>
-                      <option value="high">High Lob (far)</option>
-                      <option value="fake">Dry Practice Swing</option>
-                    </select>
-                    <button
-                      className="btn btn-coral"
-                      style={{ whiteSpace: 'nowrap' }}
-                      onClick={() =>
-                        void postJson('/api/arm/throw', {
-                          pan_deg: manualPan,
-                          style: throwStyle,
-                          dry: throwStyle === 'fake',
-                          behind: rearMode,
-                        })
-                      }
-                    >
-                      Throw {rearMode ? 'Rear' : 'Front'}
-                    </button>
-                  </div>
-                </div>
-              </section>
+                      <button
+                        className="btn btn-full"
+                        onClick={() => void postJson('/api/arm/triangulate')}
+                      >
+                        Measure stereo depth
+                      </button>
 
-              <section className="card" style={{ flex: 1 }}>
-                <div className="card-head">
-                  <div className="card-title">
-                    <Shield size={14} color="var(--accent-mint)" /> 8-Servo Bus Health
-                  </div>
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)' }}>
-                    {snapshot?.health.min_volt ?? '—'}V &bull; {snapshot?.health.max_temp_c ?? '—'}°C
-                  </span>
-                </div>
-                <div className="card-body">
-                  <div className="joint-list">
-                    {(snapshot?.joints ?? []).map((j) => {
-                      const pct =
-                        j.id === 8
-                          ? Math.max(0, Math.min(100, j.q * 100))
-                          : Math.max(0, Math.min(100, ((j.q - j.lower) / Math.max(0.01, j.upper - j.lower)) * 100));
-                      return (
-                        <div className="joint-row" key={j.id}>
-                          <span style={{ color: 'var(--text-secondary)' }}>J{j.id}</span>
-                          <div className="bar-track">
-                            <div className="bar-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                          <span style={{ textAlign: 'right' }}>
-                            {j.id === 8 ? `${j.q_deg.toFixed(0)}%` : `${j.q_deg >= 0 ? '+' : ''}${j.q_deg.toFixed(0)}°`}
-                          </span>
-                          <span style={{ textAlign: 'right', color: j.temp > 50 ? 'var(--accent-danger)' : 'var(--text-muted)' }}>
-                            {j.temp}°C
-                          </span>
+                      {auto?.running && (
+                        <button
+                          className="btn btn-solid btn-full"
+                          onClick={() => void postJson('/api/mission/stop')}
+                        >
+                          Stop active mission
+                        </button>
+                      )}
+                    </div>
+                  </section>
+
+                  <section className="pane-section">
+                    <div className="stack-md">
+                      <div>
+                        <span className="field-label">Target zone</span>
+                        <div className="segment">
+                          <button
+                            className={`segment-btn ${rearMode ? 'active' : ''}`}
+                            onClick={() => void switchViewDirection(true)}
+                          >
+                            Behind table
+                          </button>
+                          <button
+                            className={`segment-btn ${!rearMode ? 'active' : ''}`}
+                            onClick={() => void switchViewDirection(false)}
+                          >
+                            Front of table
+                          </button>
                         </div>
-                      );
-                    })}
+                      </div>
+
+                      <div>
+                        <span className="field-label">Local policy model</span>
+                        <div className="segment">
+                          <button
+                            className={`segment-btn ${auto?.slm_variant !== 'base_model' ? 'active' : ''}`}
+                            onClick={() => void switchVariant('distil_tuned')}
+                          >
+                            Distil 0.8B
+                          </button>
+                          <button
+                            className={`segment-btn ${auto?.slm_variant === 'base_model' ? 'active' : ''}`}
+                            onClick={() => void switchVariant('base_model')}
+                          >
+                            Base 0.8B
+                          </button>
+                        </div>
+                      </div>
+
+                      <form onSubmit={sendCustomCommand}>
+                        <label className="field-label" htmlFor="nl-cmd">
+                          Natural language command
+                        </label>
+                        <div className="row-inline">
+                          <input
+                            id="nl-cmd"
+                            className="field"
+                            value={cmdInput}
+                            onChange={(e) => setCmdInput(e.target.value)}
+                            placeholder="high arc, fake throw, throw to bin"
+                          />
+                          <button className="btn btn-solid" type="submit">
+                            Run
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  </section>
+                </>
+              ) : (
+                <>
+                  <section className="pane-section">
+                    <div className="pane-head">
+                      <h3 className="pane-title">Pose and gripper</h3>
+                      <span className="pane-meta">
+                        {snapshot?.gripper.holding ? 'Holding' : 'Open'}
+                      </span>
+                    </div>
+
+                    <div className="stack-sm">
+                      <div className="grid-3">
+                        <button
+                          className="btn"
+                          onClick={() =>
+                            void postJson('/api/arm/scan_pose', { pan_deg: 0, tilt_deg: 0, rear: rearMode })
+                          }
+                        >
+                          {rearMode ? 'Rear' : 'Front'}
+                        </button>
+                        <button className="btn" onClick={() => void postJson('/api/arm/home')}>
+                          Ready
+                        </button>
+                        <button className="btn" onClick={() => void postJson('/api/arm/pickup_ready')}>
+                          Load
+                        </button>
+                      </div>
+
+                      <div className="grid-3">
+                        <button className="btn" onClick={() => void postJson('/api/arm/gripper', { open: 1.0 })}>
+                          Open
+                        </button>
+                        <button className="btn" onClick={() => void postJson('/api/arm/grasp')}>
+                          Grasp
+                        </button>
+                        <button
+                          className={`btn ${snapshot?.gripper.holding ? 'btn-solid' : ''}`}
+                          onClick={() =>
+                            void postJson('/api/arm/paper_loaded', { holding: !snapshot?.gripper.holding })
+                          }
+                        >
+                          {snapshot?.gripper.holding ? 'Loaded' : 'Empty'}
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="pane-section">
+                    <div className="stack-md">
+                      <div>
+                        <div className="slider-head">
+                          <span>Pan angle</span>
+                          <span className="slider-val">{manualPan}°</span>
+                        </div>
+                        <input
+                          className="range"
+                          type="range"
+                          min={-70}
+                          max={70}
+                          value={manualPan}
+                          onChange={(e) => setManualPan(Number(e.target.value))}
+                          onMouseUp={() =>
+                            void postJson('/api/arm/scan_pose', {
+                              pan_deg: manualPan,
+                              tilt_deg: manualTilt,
+                              rear: rearMode,
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div>
+                        <div className="slider-head">
+                          <span>Tilt angle</span>
+                          <span className="slider-val">{manualTilt}°</span>
+                        </div>
+                        <input
+                          className="range"
+                          type="range"
+                          min={-25}
+                          max={25}
+                          value={manualTilt}
+                          onChange={(e) => setManualTilt(Number(e.target.value))}
+                          onMouseUp={() =>
+                            void postJson('/api/arm/scan_pose', {
+                              pan_deg: manualPan,
+                              tilt_deg: manualTilt,
+                              rear: rearMode,
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div>
+                        <label className="field-label" htmlFor="throw-style">
+                          Manual throw
+                        </label>
+                        <div className="row-inline">
+                          <select
+                            id="throw-style"
+                            className="select"
+                            value={throwStyle}
+                            onChange={(e) =>
+                              setThrowStyle(e.target.value as 'flat' | 'normal' | 'high' | 'fake')
+                            }
+                          >
+                            <option value="high">High arc (62 ms)</option>
+                            <option value="normal">Normal arc (74 ms)</option>
+                            <option value="flat">Flat pass (90 ms)</option>
+                            <option value="fake">Dry swing</option>
+                          </select>
+                          <button
+                            className="btn btn-solid"
+                            onClick={() =>
+                              void postJson('/api/arm/throw', {
+                                pan_deg: manualPan,
+                                style: throwStyle,
+                                dry: throwStyle === 'fake',
+                                behind: rearMode,
+                              })
+                            }
+                          >
+                            Throw
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </>
+              )}
+
+              <section className="pane-section">
+                <div className="pane-head">
+                  <h3 className="pane-title">Rest position</h3>
+                  <span className="pane-meta">{snapshot?.folded_rest ? 'Parked' : 'Raised'}</span>
+                </div>
+                <div className="stack-sm">
+                  <button
+                    className="btn btn-full"
+                    onClick={() => void postJson('/api/arm/rest', { release_after: true })}
+                  >
+                    Park and release torque
+                  </button>
+                  <div className="grid-2">
+                    <button
+                      className="btn btn-quiet"
+                      onClick={() => void postJson('/api/arm/rest', { release_after: false })}
+                    >
+                      Park and hold
+                    </button>
+                    <button
+                      className="btn btn-quiet"
+                      onClick={() => void postJson('/api/arm/rest/save')}
+                    >
+                      Save current pose
+                    </button>
                   </div>
                 </div>
               </section>
-            </div>
+            </aside>
 
-            {/* CENTER COLUMN: 3D Digital Twin with Live 3D Face + Stereo Rays + Ballistic Arc */}
-            <section className="card">
-              <div className="card-head">
-                <div className="card-title">
-                  <Activity size={14} color="var(--accent-mint)" /> 3D Kinematic Twin &amp; Multi-POV Target Space
-                </div>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)' }}>
-                  ACTIVITY: {(snapshot?.activity ?? 'idle').toUpperCase()}
-                </span>
-              </div>
-              <div style={{ flex: 1, minHeight: 0 }}>
-                <ArmTwin3D snapshot={snapshot} urdfUrl={urdfUrl} planPath={planPath} />
-              </div>
+            {/* Center: Full-height 3D kinematic stage */}
+            <section className="stage-col" aria-label="3D kinematic arm twin">
+              <ArmTwin3D snapshot={snapshot} urdfUrl={urdfUrl} planPath={planPath} />
             </section>
 
-            {/* RIGHT COLUMN: Live Wrist Camera + Distil Labs Decision Stream */}
-            <div className="col-stack">
-              <section className="card">
-                <div className="card-head">
-                  <div className="card-title">
-                    <Camera size={14} color="var(--accent-cyan)" /> Gripper Vision (Offline YuNet)
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {vis?.flipped_180 && (
-                      <span className="pill cyan" style={{ padding: '2px 7px', fontSize: 10 }}>
-                        180° UPRIGHT
-                      </span>
-                    )}
-                    <button
-                      className="btn"
-                      style={{ padding: '3px 8px', fontSize: 10 }}
-                      onClick={() => setCamKey((k) => k + 1)}
-                    >
-                      Reload
-                    </button>
-                  </div>
+            {/* Right rail: Live camera, 8 joints, and local SLM decision stream */}
+            <aside className="rail rail-right">
+              <section className="pane-section">
+                <div className="pane-head">
+                  <h2 className="pane-title">Wrist camera</h2>
+                  <button className="btn btn-quiet" onClick={() => setCamKey((k) => k + 1)}>
+                    Reload
+                  </button>
                 </div>
-                <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="camera-frame-box">
-                    <img key={camKey} src={`/api/camera/stream.mjpg?k=${camKey}`} alt="Live wrist camera stream" />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
-                    <span style={{ color: vis?.visible ? 'var(--accent-mint)' : 'var(--text-muted)' }}>
-                      {vis?.visible
-                        ? `${vis.target_type.toUpperCase()} (${(vis.conf * 100).toFixed(0)}%) ${
-                            t3d?.depth_m ? `• ${t3d.depth_m.toFixed(2)}m` : vis.pinhole_depth_m ? `• ~${vis.pinhole_depth_m.toFixed(2)}m` : ''
-                          }`
-                        : 'NO TARGET IN VIEW'}
-                    </span>
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      LOCK {auto?.locked_frames ?? 0}/3 &bull; {vis?.fps ?? 0} FPS
-                    </span>
-                  </div>
-                </div>
-              </section>
 
-              <section className="card" style={{ flex: 1 }}>
-                <div className="card-head">
-                  <div className="card-title">
-                    <Cpu size={14} color="var(--accent-mint)" /> Local SLM Policy Stream
-                  </div>
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--accent-cyan)' }}>
-                    {decisions[0] ? `${decisions[0].latency_ms}ms` : 'IDLE'}
+                <div className="camera-frame">
+                  <img
+                    key={camKey}
+                    src={`/api/camera/stream.mjpg?k=${camKey}`}
+                    alt="Live wrist camera feed"
+                  />
+                </div>
+
+                <div className="camera-caption">
+                  <strong>
+                    {vis?.visible
+                      ? `${vis.target_type} ${(vis.conf * 100).toFixed(0)}%${
+                          targetDepth ? ` at ${targetDepth.toFixed(2)} m` : ''
+                        }`
+                      : 'No target detected'}
+                  </strong>
+                  <span className="camera-stats">
+                    Lock {auto?.locked_frames ?? 0}/3, {vis?.fps ?? 0} fps
                   </span>
                 </div>
-                <div className="card-body">
-                  <div className="decision-feed">
-                    {decisions.length === 0 ? (
-                      <div className="mono-box">
-                        Start any autonomous mission to stream real-time JSON commands from the on-device Distil Labs model.
-                      </div>
-                    ) : (
-                      decisions.slice(0, 14).map((d, idx) => (
-                        <div className="decision-item" key={`${d.t}-${idx}`}>
-                          <div className="decision-top">
-                            <span className={`action-tag ${d.action}`}>{d.action}</span>
-                            <span style={{ color: 'var(--text-secondary)' }}>
-                              {d.latency_ms}ms &bull; {d.model_variant === 'distil_tuned' ? 'DISTIL' : 'BASE'}
-                            </span>
-                          </div>
-                          <div style={{ color: 'var(--text-primary)' }}>
-                            dPan={d.pan_delta_deg >= 0 ? `+${d.pan_delta_deg}` : d.pan_delta_deg}° dTilt=
-                            {d.tilt_delta_deg >= 0 ? `+${d.tilt_delta_deg}` : d.tilt_delta_deg}° style={d.throw_style}{' '}
-                            status={d.status}
-                          </div>
-                          {d.safety_blocked && (
-                            <div style={{ color: 'var(--accent-danger)', marginTop: 2 }}>SAFETY SHIELD INTERVENED</div>
-                          )}
+              </section>
+
+              <section className="pane-section">
+                <div className="pane-head">
+                  <h2 className="pane-title">Servos</h2>
+                  <span className="pane-meta">
+                    {snapshot?.health.min_volt ?? '--'} V, {snapshot?.health.max_temp_c ?? '--'}°C
+                  </span>
+                </div>
+                <div className="joint-list">
+                  {(snapshot?.joints ?? []).map((j) => {
+                    const pct =
+                      j.id === 8
+                        ? Math.max(0, Math.min(100, j.q * 100))
+                        : Math.max(0, Math.min(100, ((j.q - j.lower) / Math.max(0.01, j.upper - j.lower)) * 100));
+                    return (
+                      <div className="joint-row" key={j.id}>
+                        <span className="joint-id">J{j.id}</span>
+                        <div className="joint-bar">
+                          <div className="joint-fill" style={{ width: `${pct}%` }} />
                         </div>
-                      ))
-                    )}
-                  </div>
-                  {events.length > 0 && (
-                    <div style={{ marginTop: 10 }}>
-                      <div className="kpi-label" style={{ marginBottom: 4 }}>
-                        System Events
+                        <span className="joint-deg">
+                          {j.id === 8
+                            ? `${j.q_deg.toFixed(0)}%`
+                            : `${j.q_deg >= 0 ? '+' : ''}${j.q_deg.toFixed(0)}°`}
+                        </span>
+                        <span className={`joint-temp ${j.temp > 50 ? 'hot' : ''}`}>{j.temp}°</span>
                       </div>
-                      {events.slice(0, 4).map((ev) => (
-                        <div
-                          key={ev.id}
-                          style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--text-muted)', padding: '2px 0' }}
-                        >
-                          [{ev.kind}] {ev.text || JSON.stringify(ev).slice(0, 90)}
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                    );
+                  })}
                 </div>
               </section>
-            </div>
-          </div>
-        )}
 
-        {tab === 'distil' && <BenchmarkLab clickhouse={clickhouse} onRefresh={() => void refreshClickHouse()} />}
-        {tab === 'clickhouse' && <ClickHouseDeck summary={clickhouse} onRefresh={() => void refreshClickHouse()} />}
-      </main>
+              <section className="pane-section">
+                <div className="pane-head">
+                  <h2 className="pane-title">Policy decisions</h2>
+                  <span className="pane-meta">
+                    {decisions[0] ? `${decisions[0].latency_ms} ms` : 'Waiting'}
+                  </span>
+                </div>
+
+                {decisions.length === 0 ? (
+                  <p className="empty-note">
+                    Start a mission on the left to watch local model decisions arrive here.
+                  </p>
+                ) : (
+                  <div className="feed-list">
+                    {decisions.slice(0, 10).map((d, idx) => (
+                      <div className="feed-item" key={`${d.t}-${idx}`}>
+                        <div className="feed-head">
+                          <span className="feed-action">{d.action}</span>
+                          <span className="feed-meta">
+                            {d.latency_ms} ms, {d.model_variant === 'distil_tuned' ? 'distil' : 'base'}
+                          </span>
+                        </div>
+                        <div className="feed-detail">
+                          pan {d.pan_delta_deg >= 0 ? `+${d.pan_delta_deg}` : d.pan_delta_deg}°, tilt{' '}
+                          {d.tilt_delta_deg >= 0 ? `+${d.tilt_delta_deg}` : d.tilt_delta_deg}°, style{' '}
+                          {d.throw_style}
+                        </div>
+                        {d.safety_blocked && <span className="safety-note">Safety shield blocked throw</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {events.length > 0 && (
+                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--rule)' }}>
+                    <div className="pane-head" style={{ marginBottom: 6 }}>
+                      <span className="field-label" style={{ margin: 0 }}>
+                        Recent events
+                      </span>
+                    </div>
+                    {events.slice(0, 4).map((ev) => (
+                      <div
+                        key={ev.id}
+                        style={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 11,
+                          color: 'var(--ink-muted)',
+                          padding: '2px 0',
+                        }}
+                      >
+                        {ev.kind}: {ev.text || JSON.stringify(ev).slice(0, 80)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </aside>
+          </div>
+        </main>
+      ) : (
+        <main className="main-scroll">
+          {tab === 'models' && (
+            <BenchmarkLab clickhouse={clickhouse} onRefresh={() => void refreshClickHouse()} />
+          )}
+          {tab === 'telemetry' && (
+            <ClickHouseDeck summary={clickhouse} onRefresh={() => void refreshClickHouse()} />
+          )}
+        </main>
+      )}
     </div>
   );
 }

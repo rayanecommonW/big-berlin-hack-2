@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Cpu, Play, RefreshCw, Sparkles, Zap } from 'lucide-react';
 import type { ClickHouseSummary, DecisionLog } from '../types';
 
 interface Props {
@@ -53,7 +52,7 @@ export function BenchmarkLab({ clickhouse, onRefresh }: Props) {
         setReport(d.report || {});
       }
     } catch {
-      /* ignore */
+      /* ignore transient fetch failure */
     }
   };
 
@@ -104,119 +103,122 @@ export function BenchmarkLab({ clickhouse, onRefresh }: Props) {
   const baseRow = evalRows.find((r) => r.model_variant.includes('base'));
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <div className="kpi-label">Distil Fine-Tuned Accuracy</div>
-          <div className="kpi-value" style={{ color: 'var(--accent-mint)' }}>
-            {tunedRow ? `${tunedRow.exact_pct}%` : 'Training...'}
-          </div>
-          <div className="kpi-sub">Held-out exact policy match ({tunedRow?.model_name ?? 'Qwen3.5-0.8B'})</div>
+    <div className="page-wrap">
+      <div className="page-intro">
+        <div>
+          <h1 className="page-heading">Model comparison</h1>
+          <p className="page-lead">
+            120 held-out robotics scenarios run offline on Apple Silicon. Twelve handcrafted examples expanded to
+            1,516 synthetic trajectories with Distil Labs, then distilled into local GGUF weights.
+          </p>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Base Model (Untrained)</div>
-          <div className="kpi-value" style={{ color: 'var(--accent-coral)' }}>
-            {baseRow ? `${baseRow.exact_pct}%` : '—'}
-          </div>
-          <div className="kpi-sub">Same prompt & JSON mode before Distil Labs</div>
+        <button className="btn" onClick={runLiveEval} disabled={runningLive}>
+          {runningLive ? 'Running evaluation...' : 'Re-run 40-row live eval'}
+        </button>
+      </div>
+
+      <div className="stat-strip">
+        <div className="stat-cell">
+          <span className="stat-label">Distil 0.8B exact match</span>
+          <span className="stat-number">{tunedRow ? `${tunedRow.exact_pct}%` : '--'}</span>
+          <span className="stat-caption">774 MB local model, $4.72 training total</span>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Teacher Baseline (Cloud)</div>
-          <div className="kpi-value" style={{ color: 'var(--accent-cyan)' }}>
+        <div className="stat-cell">
+          <span className="stat-label">Untrained 0.8B exact match</span>
+          <span className="stat-number">{baseRow ? `${baseRow.exact_pct}%` : '--'}</span>
+          <span className="stat-caption">Same weights and prompt before distillation</span>
+        </div>
+        <div className="stat-cell">
+          <span className="stat-label">Cloud teacher baseline</span>
+          <span className="stat-number">
             {report.teacher ? `${(report.teacher.judge_score * 100).toFixed(1)}%` : '91.7%'}
-          </div>
-          <div className="kpi-sub">zai.glm-5.3-low-thinking (120 held-out rows)</div>
+          </span>
+          <span className="stat-caption">zai.glm-5.3-low-thinking over API</span>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">On-Device Latency (p50)</div>
-          <div className="kpi-value" style={{ color: 'var(--accent-amber)' }}>
-            {tunedRow ? `${tunedRow.p50_ms} ms` : '—'}
-          </div>
-          <div className="kpi-sub">100% offline Apple Silicon llama.cpp</div>
+        <div className="stat-cell">
+          <span className="stat-label">Local p50 latency</span>
+          <span className="stat-number">{tunedRow ? `${tunedRow.p50_ms} ms` : '--'}</span>
+          <span className="stat-caption">llama.cpp on loopback, $0 per decision</span>
         </div>
       </div>
 
       <div className="two-col">
-        <div className="card">
-          <div className="card-head">
-            <div className="card-title">
-              <Sparkles size={14} color="var(--accent-mint)" /> Held-Out Test Set Comparison (120 Scenarios)
-            </div>
-            <button className="btn btn-cyan" onClick={runLiveEval} disabled={runningLive}>
-              <RefreshCw size={13} /> {runningLive ? 'Running...' : 'Re-Run Live Eval'}
-            </button>
+        <section>
+          <div className="block-head">
+            <h2 className="block-title">Held-out benchmark (120 scenarios)</h2>
           </div>
-          <div className="card-body">
-            {evalRows.length === 0 ? (
-              <div className="mono-box">Waiting for local GGUF benchmark results. Click Re-Run Live Eval once models are loaded.</div>
-            ) : (
-              <>
-                <div className="compare-bar-wrap" style={{ marginBottom: 16 }}>
-                  {evalRows.map((row) => {
-                    const isTuned = row.model_variant.includes('tuned');
-                    const isTeacher = row.model_variant.includes('teacher');
-                    const color = isTuned ? 'var(--accent-mint)' : isTeacher ? 'var(--accent-cyan)' : 'var(--accent-coral)';
-                    return (
-                      <div className="compare-row" key={row.model_variant + row.model_name}>
-                        <div className="compare-meta">
-                          <span>
-                            <strong>{row.model_name}</strong> ({row.model_variant})
-                          </span>
-                          <span style={{ color }}>
-                            {row.exact_pct}% exact &bull; {row.safety_pct}% safety &bull; {row.p50_ms}ms
-                          </span>
-                        </div>
-                        <div className="compare-track">
-                          <div className="compare-fill" style={{ width: `${Math.min(100, row.exact_pct)}%`, background: color }} />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Model</th>
-                      <th>Rows</th>
-                      <th>Exact</th>
-                      <th>Action</th>
-                      <th>JSON</th>
-                      <th>Safety</th>
-                      <th>p50</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {evalRows.map((r) => (
-                      <tr key={r.model_variant + r.model_name}>
-                        <td>{r.model_name}</td>
-                        <td>{r.n_rows}</td>
-                        <td style={{ fontWeight: 700 }}>{r.exact_pct}%</td>
-                        <td>{r.action_pct}%</td>
-                        <td>{r.json_pct}%</td>
-                        <td>{r.safety_pct}%</td>
-                        <td>{r.p50_ms}ms</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
-          </div>
-        </div>
 
-        <div className="card">
-          <div className="card-head">
-            <div className="card-title">
-              <Cpu size={14} color="var(--accent-cyan)" /> Live Offline Side-by-Side Tester
-            </div>
-            <button className="btn btn-primary" onClick={runPromptCompare} disabled={testingPrompt}>
-              <Play size={13} /> {testingPrompt ? 'Inferring...' : 'Compare Now'}
+          {evalRows.length === 0 ? (
+            <p className="empty-note">
+              No benchmark rows loaded yet. Run the live evaluation button above once both local models finish starting.
+            </p>
+          ) : (
+            <>
+              <div className="bar-group">
+                {evalRows.map((row) => {
+                  const isTuned = row.model_variant.includes('tuned');
+                  const isTeacher = row.model_variant.includes('teacher');
+                  const tone = isTuned ? '' : isTeacher ? 'mid' : 'light';
+                  return (
+                    <div className="bar-item" key={row.model_variant + row.model_name}>
+                      <div className="bar-top">
+                        <span className="bar-name">{row.model_name}</span>
+                        <span className="bar-num">
+                          {row.exact_pct}% exact, {row.safety_pct}% safety, {row.p50_ms} ms
+                        </span>
+                      </div>
+                      <div className="bar-track">
+                        <div className={`bar-fill ${tone}`} style={{ width: `${Math.min(100, row.exact_pct)}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th className="num">Rows</th>
+                    <th className="num">Exact</th>
+                    <th className="num">Action</th>
+                    <th className="num">JSON</th>
+                    <th className="num">Safety</th>
+                    <th className="num">p50</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {evalRows.map((r) => (
+                    <tr key={r.model_variant + r.model_name}>
+                      <td>{r.model_name}</td>
+                      <td className="num">{r.n_rows}</td>
+                      <td className="num" style={{ fontWeight: 600 }}>
+                        {r.exact_pct}%
+                      </td>
+                      <td className="num">{r.action_pct}%</td>
+                      <td className="num">{r.json_pct}%</td>
+                      <td className="num">{r.safety_pct}%</td>
+                      <td className="num">{r.p50_ms} ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </section>
+
+        <section>
+          <div className="block-head">
+            <h2 className="block-title">Live side-by-side test</h2>
+            <button className="btn btn-solid" onClick={runPromptCompare} disabled={testingPrompt}>
+              {testingPrompt ? 'Inferring...' : 'Compare models'}
             </button>
           </div>
-          <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="btn-grid-3">
+
+          <div className="stack-md">
+            <div className="grid-3">
               <button
-                className="btn"
+                className="btn btn-quiet"
                 onClick={() =>
                   setScenario({
                     mission: 'throw_person',
@@ -235,10 +237,10 @@ export function BenchmarkLab({ clickhouse, onRefresh }: Props) {
                   })
                 }
               >
-                Track Face
+                Track face
               </button>
               <button
-                className="btn"
+                className="btn btn-quiet"
                 onClick={() =>
                   setScenario({
                     mission: 'throw_person',
@@ -257,10 +259,10 @@ export function BenchmarkLab({ clickhouse, onRefresh }: Props) {
                   })
                 }
               >
-                Proximity Safety
+                Too close safety
               </button>
               <button
-                className="btn"
+                className="btn btn-quiet"
                 onClick={() =>
                   setScenario({
                     mission: 'throw_person',
@@ -279,53 +281,61 @@ export function BenchmarkLab({ clickhouse, onRefresh }: Props) {
                   })
                 }
               >
-                NLP Override
+                Command override
               </button>
             </div>
 
-            <div className="input-row">
+            <div>
+              <label className="field-label" htmlFor="test-cmd">
+                Optional command override
+              </label>
               <input
-                className="text-input"
+                id="test-cmd"
+                className="field"
                 value={scenario.user_cmd}
                 onChange={(e) => setScenario((s) => ({ ...s, user_cmd: e.target.value }))}
-                placeholder="Optional user_cmd (e.g. 'stop', 'fake throw', 'throw to bin')"
+                placeholder="stop, fake throw, throw to bin"
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
-              <label style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+              <label className="field-label">
                 offset_x
                 <input
-                  className="text-input"
+                  className="field"
+                  style={{ marginTop: 4 }}
                   type="number"
                   step="0.05"
                   value={scenario.offset_x}
                   onChange={(e) => setScenario((s) => ({ ...s, offset_x: Number(e.target.value) }))}
                 />
               </label>
-              <label style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+              <label className="field-label">
                 size
                 <input
-                  className="text-input"
+                  className="field"
+                  style={{ marginTop: 4 }}
                   type="number"
                   step="0.02"
                   value={scenario.size}
                   onChange={(e) => setScenario((s) => ({ ...s, size: Number(e.target.value) }))}
                 />
               </label>
-              <label style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+              <label className="field-label">
                 locked
                 <input
-                  className="text-input"
+                  className="field"
+                  style={{ marginTop: 4 }}
                   type="number"
                   value={scenario.locked_frames}
                   onChange={(e) => setScenario((s) => ({ ...s, locked_frames: Number(e.target.value) }))}
                 />
               </label>
-              <label style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+              <label className="field-label">
                 pan_deg
                 <input
-                  className="text-input"
+                  className="field"
+                  style={{ marginTop: 4 }}
                   type="number"
                   value={scenario.pan_deg}
                   onChange={(e) => setScenario((s) => ({ ...s, pan_deg: Number(e.target.value) }))}
@@ -333,26 +343,34 @@ export function BenchmarkLab({ clickhouse, onRefresh }: Props) {
               </label>
             </div>
 
-            {testResult && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="mono-box">
-                  <strong style={{ color: 'var(--accent-mint)' }}>
-                    <Zap size={11} /> DISTIL TUNED ({testResult.tuned.latency_ms}ms | {testResult.tuned.tokens_per_sec} tok/s)
-                  </strong>
-                  {'\n'}
+            {testResult ? (
+              <div className="stack-sm">
+                <div className="code-block strong">
+                  <div className="code-head">
+                    <span>Distil tuned 0.8B</span>
+                    <span className="code-meta">
+                      {testResult.tuned.latency_ms} ms, {testResult.tuned.tokens_per_sec} tok/s
+                    </span>
+                  </div>
                   {testResult.tuned.raw_output}
                 </div>
-                <div className="mono-box">
-                  <strong style={{ color: 'var(--accent-coral)' }}>
-                    BASE UNTRAINED ({testResult.base.latency_ms}ms | valid={String(testResult.base.valid_json)})
-                  </strong>
-                  {'\n'}
+                <div className="code-block">
+                  <div className="code-head">
+                    <span>Untrained base 0.8B</span>
+                    <span className="code-meta">
+                      {testResult.base.latency_ms} ms, valid JSON: {String(testResult.base.valid_json)}
+                    </span>
+                  </div>
                   {testResult.base.raw_output}
                 </div>
               </div>
+            ) : (
+              <p className="empty-note">
+                Pick a preset above and click Compare models to query both local llama.cpp servers side by side.
+              </p>
             )}
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );
