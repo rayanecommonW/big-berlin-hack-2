@@ -65,7 +65,7 @@ THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0
 # right on the steep upward-backward "en cloche" (+45°..+60°) rainbow arc!
 BACK_WINDUP_DEG = [-12.0, -4.0, 26.0, 0.0, 20.0, 0.0]  # j2..j7 (cocked forward, clears laptop >12 cm)
 BACK_END_DEG = [-56.0, -56.0, -48.0, 0.0, -44.0, 0.0]  # j2..j7 (full-power high catapult whip over base)
-BACK_RELEASE_TIMING = {"high": 0.104, "normal": 0.122, "flat": 0.148, "fake": 0.122}
+BACK_RELEASE_TIMING = {"high": 0.315, "normal": 0.355, "flat": 0.390, "fake": 0.355}
 
 
 class VektorArm:
@@ -789,7 +789,12 @@ class VektorArm:
                         raise ArmStopped("Emergency stop during throw")
                     now = time.monotonic()
                     elapsed = now - t0
-                    if release_flag and not opened and elapsed >= release_at:
+                    if (
+                        release_flag
+                        and not opened
+                        and elapsed >= release_at
+                        and (not use_behind or self.is_facing_rear() or elapsed >= 0.42)
+                    ):
                         await self.bus.write_goals({GRIPPER_ID: self._gripper_tick(1.0)})
                         opened = True
                     q_now = self.q()

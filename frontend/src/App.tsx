@@ -404,9 +404,9 @@ export function App() {
                         setThrowStyle(e.target.value as 'flat' | 'normal' | 'high' | 'fake')
                       }
                     >
-                      <option value="high">High arc (104 ms)</option>
-                      <option value="normal">Normal arc (122 ms)</option>
-                      <option value="flat">Flat pass (148 ms)</option>
+                      <option value="high">High arc (315 ms)</option>
+                      <option value="normal">Normal arc (355 ms)</option>
+                      <option value="flat">Flat pass (390 ms)</option>
                       <option value="fake">Dry swing</option>
                     </select>
                     <button
