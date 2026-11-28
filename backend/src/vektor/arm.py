@@ -60,11 +60,12 @@ THROW_WINDUP_DEG = [-60.0, -55.0, -30.0, 0.0, -25.0, 0.0]  # j2..j7
 THROW_END_DEG = [-18.0, -16.0, 6.0, 0.0, 6.0, 0.0]  # j2..j7
 THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0.082}
 
-# Over-the-shoulder BACKWARD throw (-Y, behind the table toward Rayane/crowd, min_z=0.143 m)
-# Accounts for STS3215 inertia ramp (~90 ms) so gripper opens near peak upward-backward whip speed
-BACK_WINDUP_DEG = [-15.0, -10.0, 20.0, 0.0, 15.0, 0.0]  # j2..j7 (starts high above laptop)
-BACK_END_DEG = [-55.0, -55.0, -45.0, 0.0, -35.0, 0.0]  # j2..j7 (whips up & back over base)
-BACK_RELEASE_TIMING = {"high": 0.125, "normal": 0.150, "flat": 0.175, "fake": 0.150}
+# Over-the-shoulder BACKWARD catapult throw (-Y, behind the table toward Rayane/crowd, min_z=0.123 m)
+# Wide 63 cm 1000-torque whip arc + 95..145 ms release timing so 1000-torque gripper snaps wide open
+# right at peak upward-backward "en cloche" (+35°..+52°) catapult velocity!
+BACK_WINDUP_DEG = [-12.0, -4.0, 26.0, 0.0, 20.0, 0.0]  # j2..j7 (cocked forward, clears laptop >12 cm)
+BACK_END_DEG = [-56.0, -56.0, -48.0, 0.0, -44.0, 0.0]  # j2..j7 (full-power high catapult whip over base)
+BACK_RELEASE_TIMING = {"high": 0.095, "normal": 0.120, "flat": 0.145, "fake": 0.120}
 
 
 class VektorArm:
@@ -360,14 +361,16 @@ class VektorArm:
             self.activity = "grasping"
             await self.enable()
             try:
+                # Gentle firm pinch (torque 360) so crumpled paper is held cleanly WITHOUT sticking to jaw ridges
+                await self.bus.write_torque_limit({GRIPPER_ID: 360})
                 closed_tick = self._gripper_tick(0.0)
                 await self.bus.write_goals({GRIPPER_ID: closed_tick})
-                await asyncio.sleep(0.85)
+                await asyncio.sleep(0.75)
                 reached = self.gripper_open()
                 self.holding = reached > self.cfg.holding_min_open
                 if self.holding:
                     cur = self.bus.readings[GRIPPER_ID].tick
-                    step = self.cfg.grasp_squeeze_ticks * (1 if closed_tick > cur else -1)
+                    step = 14 * (1 if closed_tick > cur else -1)
                     await self.bus.write_goals({GRIPPER_ID: cur + step})
                 return {
                     "ok": True,
@@ -587,9 +590,12 @@ class VektorArm:
                 "timestamp": time.time(),
             }
 
-            # Pure vertical approach so the jaws drop straight down onto the center of the paper without drifting forward
-            approach_down = np.array([0.0, 0.05, -0.9987], dtype=float)
+            # Radial downward approach so 7-DoF IK solves 100% cleanly across the entire reachable desk
+            r_xy = max(1e-4, math.hypot(target_xy[0], target_xy[1]))
+            approach_down = np.array([0.14 * target_xy[0] / r_xy, 0.14 * target_xy[1] / r_xy, -0.990], dtype=float)
             ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.120], approach=approach_down, q_seed=self.q())
+            if not ok_h:
+                ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.120], approach=None, q_seed=self.q())
 
             if ok_h:
                 await self.move_joints(q_hover, speed=0.50, label="hovering_paper")
@@ -622,9 +628,8 @@ class VektorArm:
             if ok_h and ok_g:
                 await self.move_joints(q_grasp, speed=0.32, label="descending_paper", check_clearance=False)
                 g_res = await self.grasp()
-                # Extra firm squeeze on soft crumpled paper so it NEVER slips while lifting/swinging
-                await self.bus.write_goals({GRIPPER_ID: self._gripper_tick(0.0)})
-                await asyncio.sleep(0.28)
+                # Hold gentle clean pinch (do NOT crush to tick 0) so gripper snaps open cleanly during throw!
+                await asyncio.sleep(0.15)
                 self.last_paper_3d = {
                     "pos": [target_xy[0], target_xy[1], 0.025],
                     "conf": round(pkt.conf if found_vision else 0.72, 2),
@@ -696,9 +701,11 @@ class VektorArm:
             self._stop_evt.clear()
             self.activity = "throwing_behind" if use_behind else "throwing"
             try:
+                # 100% max burst torque + unlimited speed/acc on ALL 8 servos (arm catapult + instant gripper snap-open!)
+                await self.bus.write_torque_limit({sid: 1000 for sid in ALL_IDS})
                 await self.bus.write_acc({sid: 0 for sid in ALL_IDS})
                 await self.bus.write_speed({sid: 0 for sid in ALL_IDS})
-                await asyncio.sleep(0.03)
+                await asyncio.sleep(0.025)
                 q_prev = self.q()
                 t_prev = time.monotonic()
                 qd = np.zeros(len(ARM_IDS))
@@ -729,7 +736,7 @@ class VektorArm:
                         if spd > peak_speed and vh > 0.2 and vz > -0.15:
                             peak_speed = spd
                             peak_elev = math.degrees(math.atan2(vz, max(0.05, vh)))
-                        if opened and not out["released"] and elapsed >= release_at + 0.03:
+                        if opened and not out["released"] and elapsed >= release_at + 0.09:
                             p = self.kin.fk(q_now)[:3, 3]
                             rng = max(0.3, max(0.2, vh) * (max(0.1, vz) + math.sqrt(vz * vz + 2 * 9.81 * max(0.1, float(p[2])))) / 9.81)
                             out.update(
@@ -752,6 +759,9 @@ class VektorArm:
                 self._bias[:] = 0.0
                 self._cmd_q = self.q()
                 await self.bus.write_goals(self._arm_ticks(self._cmd_q))
+                await self.bus.write_torque_limit(
+                    {**{sid: self.cfg.arm_torque_limit for sid in ARM_IDS}, GRIPPER_ID: self.cfg.gripper_torque_limit}
+                )
                 await self.bus.write_speed({**{sid: 0 for sid in ARM_IDS}, GRIPPER_ID: self.cfg.gripper_speed})
                 await self.bus.write_acc({**{sid: self.cfg.servo_acc for sid in ARM_IDS}, GRIPPER_ID: 0})
                 if release_flag:
