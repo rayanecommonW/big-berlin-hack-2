@@ -289,28 +289,32 @@ class OfflineVisionEngine:
         rh, rw = roi.shape[:2]
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
 
-        # 1) Mask ONLY the physical black gripper jaw silhouettes at bottom-left/right so dark printed ink on the cube
-        # in the center of the image is NEVER erased or split!
-        left_poly = np.array([[0, int(0.54 * h) - y0], [int(0.36 * w), int(0.56 * h) - y0], [int(0.35 * w), rh], [0, rh]], np.int32)
-        right_poly = np.array([[rw, int(0.54 * h) - y0], [int(0.64 * w), int(0.56 * h) - y0], [int(0.65 * w), rh], [rw, rh]], np.int32)
+        # 1) Mask ONLY physical black plastic jaws connected to the bottom of the frame (never printed ink on a cube!)
+        left_poly = np.array([[0, int(0.54 * h) - y0], [int(0.37 * w), int(0.56 * h) - y0], [int(0.36 * w), rh], [0, rh]], np.int32)
+        right_poly = np.array([[rw, int(0.54 * h) - y0], [int(0.63 * w), int(0.56 * h) - y0], [int(0.64 * w), rh], [rw, rh]], np.int32)
         poly_zone = np.zeros((rh, rw), dtype=np.uint8)
         cv2.fillPoly(poly_zone, [left_poly, right_poly], 255)
         poly_zone[int(0.80 * h) - y0 :, :] = 255
-        jaws = ((gray < 55) & (poly_zone > 0)).astype(np.uint8) * 255
-        jaws_halo = cv2.dilate(jaws, np.ones((13, 13), np.uint8))
+        jaw_cand = ((gray < 60) & (poly_zone > 0)).astype(np.uint8) * 255
+        _, j_lbls, _, _ = cv2.connectedComponentsWithStats(jaw_cand, connectivity=8)
+        bottom_lbls = [int(lbl) for lbl in np.unique(j_lbls[rh - 4 :, :]) if lbl > 0]
+        jaws = np.isin(j_lbls, bottom_lbls).astype(np.uint8) * 255 if bottom_lbls else np.zeros_like(jaw_cand)
+        jaws_halo = cv2.dilate(jaws, np.ones((15, 15), np.uint8))
 
-        # 2) Suppress false edges ONLY on the outer silhouette boundary between the flat dark arm shadow and the bright desk,
-        # never erasing a textured paper cube sitting inside the arm's shadow!
-        desk_bright = (gray > 145).astype(np.uint8) * 255
-        arm_dark = (gray < 65).astype(np.uint8) * 255
+        # 2) Adaptive arm shadow detection relative to desk brightness (works whether shadow is gray=24 or gray=85!)
+        desk_val = float(np.percentile(gray, 85))
+        desk_thresh = max(110.0, desk_val - 28.0)
+        shadow_thresh = max(55.0, desk_val - 42.0)
+        desk_bright = (gray > desk_thresh).astype(np.uint8) * 255
+        arm_dark = ((gray < shadow_thresh) & (jaws_halo == 0)).astype(np.uint8) * 255
         n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(arm_dark, connectivity=8)
         big_shadow = np.zeros_like(arm_dark)
         for lbl in range(1, n_lbl):
-            if stats[lbl, cv2.CC_STAT_AREA] > 2800:
+            if stats[lbl, cv2.CC_STAT_AREA] > 2600:
                 big_shadow[labels == lbl] = 255
         shadow_rim = cv2.bitwise_and(
-            cv2.dilate(big_shadow, np.ones((11, 11), np.uint8)),
-            cv2.dilate(desk_bright, np.ones((11, 11), np.uint8)),
+            cv2.dilate(big_shadow, np.ones((15, 15), np.uint8)),
+            cv2.dilate(desk_bright, np.ones((15, 15), np.uint8)),
         )
 
         clahe_gray = self._clahe.apply(gray)
@@ -319,7 +323,7 @@ class OfflineVisionEngine:
         edges[shadow_rim > 0] = 0
         edens = cv2.blur((edges > 0).astype(np.float32), (25, 25))
 
-        # 3) Local contrast texture map: flat arm shadow has near-zero std (<6); crumpled/printed paper has high std (>22) even inside shadow!
+        # 3) Local contrast texture map: flat arm shadow has std < 8; crumpled/printed paper has std > 18!
         g_f = clahe_gray.astype(np.float32)
         loc_mean = cv2.blur(g_f, (19, 19))
         loc_sq = cv2.blur(g_f * g_f, (19, 19))
@@ -327,27 +331,23 @@ class OfflineVisionEngine:
         loc_std[jaws_halo > 0] = 0
         loc_std[shadow_rim > 0] = 0
 
-        # Paper body: mid-tone shaded paper outside shadow OR high-contrast textured paper inside shadow OR bright printed sticker face!
-        midtone = ((gray >= 45) & (gray <= 174) & (jaws_halo == 0) & (big_shadow == 0)).astype(np.uint8) * 255
+        midtone = (
+            (gray >= 45) & (gray <= min(174.0, desk_val - 12.0)) & (jaws_halo == 0) & (big_shadow == 0) & (shadow_rim == 0)
+        ).astype(np.uint8) * 255
         midtone_solid = cv2.morphologyEx(midtone, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        shadow_cube = ((loc_std > 22.0) & (edens > 0.085) & (jaws_halo == 0) & (shadow_rim == 0)).astype(np.uint8) * 255
-        bright_tex = ((gray > 140) & (edens > 0.085) & (jaws_halo == 0) & (shadow_rim == 0)).astype(np.uint8) * 255
-        paper_body = cv2.morphologyEx(
-            cv2.bitwise_or(midtone_solid, cv2.bitwise_or(shadow_cube, bright_tex)),
-            cv2.MORPH_CLOSE,
-            np.ones((19, 19), np.uint8),
-        )
+        textured_cube = ((loc_std > 22.0) & (edens > 0.085) & (jaws_halo == 0) & (shadow_rim == 0)).astype(np.uint8) * 255
+        paper_body = cv2.morphologyEx(cv2.bitwise_or(midtone_solid, textured_cube), cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
         mdens = cv2.blur((paper_body > 0).astype(np.float32), (25, 25))
 
-        mask = ((edens > 0.055) & (mdens > 0.24) & (jaws_halo == 0)).astype(np.uint8) * 255
-        # Focus on the reachable tabletop corridor in front of the jaws
-        mask[:, : int(w * 0.24)] = 0
-        mask[:, int(w * 0.86) :] = 0
+        mask = ((edens > 0.055) & (mdens > 0.24) & (jaws_halo == 0) & (shadow_rim == 0)).astype(np.uint8) * 255
+        # Focus on the reachable tabletop corridor in front of the jaws (avoid left desk edge, allow far-right cubes)
+        mask[:, : int(w * 0.22)] = 0
+        mask[:, int(w * 0.96) :] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((21, 21), np.uint8))
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out: list[Detection] = []
-        min_area = 0.0025 * w * h
+        min_area = 0.0022 * w * h
         max_area = 0.16 * w * h
         for c in contours:
             area = cv2.contourArea(c)
@@ -358,6 +358,9 @@ class OfflineVisionEngine:
                 continue
             aspect = bh / max(1.0, float(bw))
             if not (0.45 <= aspect <= 2.3):
+                continue
+            mean_s = float(loc_std[y : y + bh, x : x + bw].mean())
+            if mean_s < 12.5:
                 continue
             gy = y + y0
             cx = x + bw * 0.5
@@ -561,7 +564,7 @@ class OfflineVisionEngine:
                     if self._arm_rear_provider():
                         frame = cv2.rotate(frame, cv2.ROTATE_180)
                         flipped = True
-                    dets_faces = self.detect_faces(frame, try_inverted_fallback=True)
+                    dets_faces = [] if self.target_mode == "paper" else self.detect_faces(frame, try_inverted_fallback=True)
                     dets_bins = self.detect_bins(frame) if self.target_mode == "bin" else []
                     # Only detect tabletop paper when facing forward (NEVER in rear over-the-shoulder person mode!)
                     T_now = self._arm_tcp_provider()
