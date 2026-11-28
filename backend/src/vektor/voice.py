@@ -389,7 +389,7 @@ class LocalKokoroTTS:
             return self._kokoro
 
     def _cache_path(self, text: str, voice: str) -> Path:
-        key = hashlib.sha1(f"{voice}:{self.speed:.2f}:{text.strip()}".encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+        key = hashlib.sha1(f"v2:{voice}:{self.speed:.2f}:{text.strip()}".encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
         return self.cache_dir / f"{key}.wav"
 
     def synthesize(self, text: str, voice: str | None = None) -> tuple[Path | None, float, float]:
@@ -402,6 +402,9 @@ class LocalKokoroTTS:
         if out.is_file() and out.stat().st_size > 128:
             return out, _wav_duration(out), 0.0
 
+        # Fix espeak-ng pronunciation so "Kobe" speaks as 2-syllable "kˈoʊbi" ("KOH-bee"), not "kohb"!
+        tts_text = re.sub(r"\bkobe\b", "Koby", clean, flags=re.IGNORECASE)
+
         t0 = time.perf_counter()
         tmp = out.with_suffix(".tmp.wav")
         if self.kokoro_available:
@@ -410,7 +413,7 @@ class LocalKokoroTTS:
 
                 kokoro = self._load_kokoro()
                 if kokoro is not None:
-                    samples, sr = kokoro.create(clean, voice=v, speed=self.speed, lang="en-us")
+                    samples, sr = kokoro.create(tts_text, voice=v, speed=self.speed, lang="en-us")
                     if len(samples) > 0:
                         sf.write(str(tmp), samples, sr, subtype="PCM_16", format="WAV")
                         os.replace(tmp, out)
