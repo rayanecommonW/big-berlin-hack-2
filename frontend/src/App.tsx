@@ -33,6 +33,7 @@ export function App() {
     listening: false,
     capturing: false,
     transcribing: false,
+    locked: false,
     level: 0,
     heard: '',
     actionSummary: '',
@@ -70,6 +71,11 @@ export function App() {
   }, []);
 
   useEffect(() => voiceClient.subscribe(setVoiceState), []);
+
+  useEffect(() => {
+    const serverLocked = Boolean(snapshot?.autonomous?.voice_locked);
+    voiceClient.setLocked(serverLocked);
+  }, [snapshot?.autonomous?.voice_locked]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -436,9 +442,13 @@ export function App() {
                   <div className="grid-2">
                     <button
                       className="btn btn-soft btn-sm"
-                      onClick={() => void postJson('/api/arm/rest', { release_after: true })}
+                      onClick={() =>
+                        void postJson('/api/arm/rest', { release_after: true }).then(() =>
+                          voiceClient.setLocked(false),
+                        )
+                      }
                     >
-                      Park &amp; relax
+                      {voiceState.locked ? 'Park & reset voice' : 'Park & relax'}
                     </button>
                     <button
                       className="btn btn-soft btn-sm"
@@ -677,9 +687,16 @@ export function App() {
               <button
                 className={`btn btn-pill voice-btn ${voiceState.listening ? 'btn-black' : 'btn-soft'}`}
                 onClick={() => void voiceClient.toggle()}
-                title="Listen locally with on-device Whisper — say 'hey shoot at me', 'look at me', 'park', or 'stop'"
+                disabled={voiceState.locked}
+                title={
+                  voiceState.locked
+                    ? 'Voice locked after throw — click Park to reset and listen again'
+                    : "Listen locally with Whisper — say 'grab it and throw it' or 'shoot at me'"
+                }
               >
-                {voiceState.listening ? (
+                {voiceState.locked ? (
+                  'Voice locked (click Park)'
+                ) : voiceState.listening ? (
                   <>
                     <span className="voice-bars" aria-hidden="true">
                       <span style={{ height: `${Math.max(3, Math.round(4 + voiceState.level * 10))}px` }} />
@@ -695,9 +712,11 @@ export function App() {
 
               <button
                 className="btn btn-soft btn-pill"
-                onClick={() => void postJson('/api/arm/rest', { release_after: true })}
+                onClick={() =>
+                  void postJson('/api/arm/rest', { release_after: true }).then(() => voiceClient.setLocked(false))
+                }
               >
-                Park
+                {voiceState.locked ? 'Park & reset voice' : 'Park'}
               </button>
             </div>
 

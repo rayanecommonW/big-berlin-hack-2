@@ -26,6 +26,7 @@ export interface VoiceClientState {
   listening: boolean;
   capturing: boolean;
   transcribing: boolean;
+  locked: boolean;
   level: number;
   heard: string;
   actionSummary: string;
@@ -59,6 +60,7 @@ export class LocalVoiceClient {
     listening: false,
     capturing: false,
     transcribing: false,
+    locked: false,
     level: 0,
     heard: '',
     actionSummary: '',
@@ -150,8 +152,20 @@ export class LocalVoiceClient {
         });
         return;
       }
+      const locked = Boolean((data as { locked?: boolean }).locked);
+      if (locked) {
+        this.stopListening();
+        this.patch({
+          transcribing: false,
+          locked: true,
+          heard: data.text || this.state.heard,
+          actionSummary: data.summary || 'Grabbing & throwing. Click Park to listen again.',
+          inferMs: data.infer_ms ?? null,
+          error: null,
+        });
+        return;
+      }
       if (data.text) {
-        // Stay deaf while Vektor plays its Kokoro reply so the mic never hears its own voice
         const replyMs = Math.max(900, Math.round(((data as { reply_duration_s?: number }).reply_duration_s ?? 1.2) * 1000) + 550);
         this.deafen(replyMs);
         this.patch({
@@ -229,8 +243,17 @@ export class LocalVoiceClient {
     }
   };
 
+  setLocked(locked: boolean): void {
+    if (locked) {
+      if (this.state.listening) this.stopListening();
+      if (!this.state.locked) this.patch({ locked: true });
+    } else if (this.state.locked) {
+      this.patch({ locked: false, heard: '', actionSummary: '', error: null });
+    }
+  }
+
   async startListening(): Promise<void> {
-    if (this.state.listening) return;
+    if (this.state.listening || this.state.locked) return;
     try {
       await this.openMic();
     } catch (err) {

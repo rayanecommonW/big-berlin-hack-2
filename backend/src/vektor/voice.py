@@ -133,112 +133,54 @@ class VoiceIntent:
     summary: str = ""
 
 
-def parse_voice_intent(text: str, *, is_holding: bool, default_rear: bool = True) -> VoiceIntent:
-    """Fast 100% local intent router: converts spoken phrases directly into Vektor arm actions + punchy replies."""
+def parse_voice_intent(text: str, *, is_holding: bool = False, default_rear: bool = True) -> VoiceIntent:
+    """Strict single-command local router: ONLY triggers grab-and-throw, ignores everything else."""
+    del is_holding  # Always performs full grab-from-table + find face + throw sequence
     clean = _norm(text)
     if not clean:
         return VoiceIntent(kind="ignore", summary="empty")
     words = set(clean.split())
 
-    # 1) Immediate safety stop (highest priority!)
-    if any(w in words for w in ("stop", "freeze", "halt", "abort", "cancel")) and "dont stop" not in clean and "don t stop" not in clean:
-        return VoiceIntent(kind="stop", reply="Stopping now.", summary="Emergency stop")
-
-    # 2) Park / rest / sleep
-    if any(w in words for w in ("park", "rest", "sleep", "fold", "relax", "down")):
-        return VoiceIntent(kind="rest", reply="Alright, folding back to rest.", summary="Park and relax")
-
-    # 3) Instant camera screenshot
-    if any(p in clean for p in ("screenshot", "take a photo", "take a picture", "snap a pic", "snapshot")):
-        return VoiceIntent(kind="snapshot", reply="Snapped it. Check History.", summary="Save wrist snapshot")
-
-    wants_high = any(w in clean for w in ("high", "lob", "arc", "cloche", "moon", "rainbow"))
-    wants_flat = any(w in clean for w in ("flat", "fast", "hard", "laser", "straight", "quick"))
-    wants_fake = any(w in clean for w in ("fake", "dry", "pretend", "practice", "mime", "dont throw", "don t throw"))
-    wants_bin = any(w in words for w in ("bin", "trash", "trashcan", "basket", "garbage", "bucket"))
-    wants_pick = any(p in clean for p in ("pick", "grab", "fetch", "get the paper", "take the paper", "pick up"))
-    wants_shoot = any(
-        w in words for w in ("shoot", "throw", "fire", "send", "launch", "toss", "lob", "yeet", "pass", "hit", "chuck")
-    ) or wants_fake
-    wants_track = any(p in clean for p in ("look at me", "track", "follow", "aim", "find me", "watch me", "stare"))
-    rear = False if ("front" in words or "forward" in words) else default_rear
-
-    style_hint = "fake dry" if wants_fake else ("flat" if wants_flat else ("high en cloche" if wants_high or not wants_flat else "normal"))
-
-    # 4) Shoot / throw commands (e.g. "hey shoot at me", "throw it at me", "pick it up and lob it")
-    if wants_shoot or wants_bin:
-        mission = "throw_bin" if wants_bin else "throw_person"
-        grab_first = wants_pick or (not is_holding and not wants_fake)
-        assume_holding = not grab_first
-        cmd = f"{text.strip()} {style_hint}".strip()
-        if wants_fake:
-            reply = "Alright, bet, running a fake out."
-            summary = "Aim and fake throw"
-        elif wants_bin:
-            reply = (
-                "Alright, bet, grabbing the paper and aiming for the bin."
-                if grab_first
-                else "Bet, lining up the bin right now."
-            )
-            summary = "Pick up and throw to bin" if grab_first else "Aim and throw to bin"
-        elif grab_first:
-            reply = random.choice(  # noqa: S311
-                (
-                    "Alright, bet, grabbing the paper first. Get ready to catch!",
-                    "Bet, let me grab it and throw it to you. Get ready to catch!",
-                )
-            )
-            summary = "Pick up paper, aim, and shoot"
-        else:
-            reply = random.choice(  # noqa: S311
-                (
-                    "Alright, bet, I'm gonna throw it, man. Get ready to catch!",
-                    "Bet, locking on. Get ready to catch!",
-                )
-            )
-            summary = "Look, aim, and shoot"
-        return VoiceIntent(
-            kind="mission",
-            mission=mission,
-            user_cmd=cmd,
-            grab_first=grab_first,
-            assume_holding=assume_holding,
-            rear_mode=rear,
-            reply=reply,
-            summary=summary,
+    wants_grab_and_throw = any(
+        w in words
+        for w in (
+            "shoot",
+            "throw",
+            "fire",
+            "send",
+            "launch",
+            "toss",
+            "lob",
+            "yeet",
+            "pass",
+            "chuck",
+            "kobe",
+            "grab",
+            "pick",
         )
+    ) or any(p in clean for p in ("pick up", "grab it", "throw it", "shoot at me"))
 
-    # 5) Pick up only
-    if wants_pick:
-        return VoiceIntent(kind="grab", reply="Alright, bet, grabbing the paper.", summary="Pick up paper from desk")
+    if not wants_grab_and_throw:
+        return VoiceIntent(kind="ignore", summary="Ignored (only listens for grab & throw)")
 
-    # 6) Look / track / aim only
-    if wants_track:
-        return VoiceIntent(
-            kind="mission",
-            mission="track_only",
-            user_cmd=text.strip(),
-            grab_first=False,
-            assume_holding=True,
-            rear_mode=rear,
-            reply="Got eyes on you. Tell me when to shoot.",
-            summary="Look and track face in 3D",
+    wants_flat = any(w in clean for w in ("flat", "fast", "laser", "straight"))
+    style_hint = "flat" if wants_flat else "high en cloche"
+    reply = random.choice(  # noqa: S311
+        (
+            "Alright, bet, I'm gonna throw it, man. Get ready to catch!",
+            "Alright, bet, grabbing the paper first. Get ready to catch!",
         )
-
-    # 7) Friendly wake phrase ("hey vektor", "you ready") -> quick track look
-    if any(w in words for w in ("vektor", "vector", "robot", "hey", "yo")):
-        return VoiceIntent(
-            kind="mission",
-            mission="track_only",
-            user_cmd=text.strip(),
-            grab_first=False,
-            assume_holding=True,
-            rear_mode=rear,
-            reply="Yo, I'm ready. Tell me when to send it.",
-            summary="Look around and track face",
-        )
-
-    return VoiceIntent(kind="ignore", summary="Heard speech, no robot command")
+    )
+    return VoiceIntent(
+        kind="mission",
+        mission="throw_person",
+        user_cmd=f"{text.strip()} {style_hint}".strip(),
+        grab_first=True,
+        assume_holding=False,
+        rear_mode=default_rear,
+        reply=reply,
+        summary="Grab paper, aim, and throw",
+    )
 
 
 def decode_audio(data: bytes, mime: str | None = None) -> np.ndarray:

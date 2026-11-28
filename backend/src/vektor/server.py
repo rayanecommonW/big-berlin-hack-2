@@ -138,6 +138,8 @@ class VektorRuntime:
         self.world_faces: list[dict[str, Any]] = []
         self.next_face_id: int = 1
         self.last_paper_seen: dict[str, Any] | None = None
+        # One-shot voice lock: once a voice grab-and-throw triggers, ignore all voice until user clicks Park
+        self.voice_locked: bool = False
 
         self.arm.on_plan = lambda pts: self.emit("plan", path=pts)
         self.arm.on_launch = self._on_arm_launch
@@ -379,6 +381,7 @@ class VektorRuntime:
                     "voice_warmed": self.voice._warmed,
                     "voice_speaking": self.voice.is_speaking,
                     "voice_muted": self.voice.tts.muted,
+                    "voice_locked": self.voice_locked,
                     "tts_voice": self.voice.tts.voice,
                 }
                 self.broadcast(snap)
@@ -482,41 +485,52 @@ class VektorRuntime:
         return res
 
     async def execute_voice_command(self, text: str, *, speak: bool = True) -> dict[str, Any]:
-        """Parse a local spoken transcript and trigger the matching Vektor action immediately."""
+        """Single-shot local voice trigger: ONLY accepts grab-and-throw, then locks listening until Park is clicked."""
+        if self.voice_locked:
+            return {
+                "ok": True,
+                "text": text,
+                "intent": "locked",
+                "locked": True,
+                "summary": "Voice locked until Park is clicked",
+                "reply": "",
+                "reply_duration_s": 0.0,
+                "result": {"ok": False, "locked": True},
+            }
         intent = parse_voice_intent(text, is_holding=self.arm.is_holding_paper, default_rear=self.arm.rear_mode)
         self.voice.last_heard = text
         self.voice.last_intent = intent.summary
-        action_res: dict[str, Any] = {"ok": True}
-        if intent.kind == "stop":
-            self.voice.stop_speaking()
-            await self.emergency_stop()
-        elif intent.kind == "rest":
-            await self.stop_autonomous()
-            asyncio.create_task(self.arm.go_rest(release_after=True))
-        elif intent.kind == "snapshot":
-            meta = self.recorder.capture_snapshot(self.vision, self.arm, note=f"Voice: {text}")
-            self.emit("history_updated", run=meta)
-            action_res = {"ok": True, "run": meta}
-        elif intent.kind == "grab":
-            await self.stop_autonomous()
-            asyncio.create_task(self.arm.grab_paper_from_table(self.vision))
-        elif intent.kind == "mission":
-            action_res = await self.start_autonomous(
-                intent.mission,
-                intent.user_cmd,
-                assume_holding=intent.assume_holding,
-                rear_mode=intent.rear_mode,
-                grab_first=intent.grab_first,
-                source="voice",
-            )
+        if intent.kind != "mission":
+            return {
+                "ok": True,
+                "text": text,
+                "intent": "ignore",
+                "locked": False,
+                "summary": intent.summary,
+                "reply": "",
+                "reply_duration_s": 0.0,
+                "result": {"ok": False},
+            }
+
+        # Lock voice listening immediately so no second command can fire until user clicks Park!
+        self.voice_locked = True
+        action_res = await self.start_autonomous(
+            intent.mission,
+            intent.user_cmd,
+            assume_holding=False,
+            rear_mode=intent.rear_mode,
+            grab_first=True,
+            source="voice",
+        )
         speech_info: dict[str, Any] = {"duration_s": 0.0}
         if speak and intent.reply and not self.cfg.sim:
             speech_info = await self.say_callout(intent.reply, wait=False)
-        self.emit("voice", text=text, intent=intent.kind, summary=intent.summary, reply=intent.reply)
+        self.emit("voice", text=text, intent=intent.kind, summary=intent.summary, reply=intent.reply, locked=True)
         return {
             "ok": True,
             "text": text,
             "intent": intent.kind,
+            "locked": True,
             "summary": intent.summary,
             "reply": intent.reply,
             "reply_duration_s": speech_info.get("duration_s", 0.0),
@@ -910,8 +924,12 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
         try:
             await rt.stop_autonomous()
             res = await rt.arm.go_rest(release_after=req.release_after)
+            was_locked = rt.voice_locked
+            rt.voice_locked = False
+            if was_locked:
+                rt.emit("voice_reset", text="Voice listener unlocked after Park")
             rt.emit("log", level="info", text=f"Parked gently at rest pose (torque_released={req.release_after})")
-            return res
+            return {**res, "voice_locked": False}
         except ArmError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -1180,7 +1198,7 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
     # ---- 100% Local Offline Voice Listener (MLX Whisper + Silero VAD)
     @app.get("/api/voice/status")
     async def api_voice_status():
-        return rt.voice.status()
+        return {**rt.voice.status(), "locked": rt.voice_locked}
 
     @app.post("/api/voice/config")
     async def api_voice_config(req: VoiceConfigRequest):
@@ -1199,6 +1217,18 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
 
     @app.post("/api/voice/utterance")
     async def api_voice_utterance(request: Request, speak: bool = True):
+        if rt.voice_locked:
+            return {
+                "ok": True,
+                "text": "",
+                "rejected": "locked_until_park",
+                "locked": True,
+                "intent": "locked",
+                "summary": "Voice locked until Park is clicked",
+                "reply": "",
+                "infer_ms": 0.0,
+                "decode_ms": 0.0,
+            }
         ctype = request.headers.get("content-type", "")
         if "multipart/form-data" in ctype:
             form = await request.form()

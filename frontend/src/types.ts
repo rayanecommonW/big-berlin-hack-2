@@ -108,6 +108,7 @@ export interface AutonomousStatus {
   voice_warmed?: boolean;
   voice_speaking?: boolean;
   voice_muted?: boolean;
+  voice_locked?: boolean;
   tts_voice?: string;
 }
 

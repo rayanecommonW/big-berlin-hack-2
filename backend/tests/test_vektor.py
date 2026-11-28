@@ -133,24 +133,16 @@ def test_voice_intent_routing() -> None:
     assert shoot_empty.mission == "throw_person"
     assert shoot_empty.grab_first is True
 
-    shoot_holding = parse_voice_intent("Shoot at me high arc", is_holding=True)
-    assert shoot_holding.kind == "mission"
-    assert shoot_holding.grab_first is False
-    assert "high" in shoot_holding.user_cmd
+    grab_throw = parse_voice_intent("Grab it and throw it at me", is_holding=True)
+    assert grab_throw.kind == "mission"
+    assert grab_throw.mission == "throw_person"
+    assert grab_throw.grab_first is True
 
-    track = parse_voice_intent("Hey look at me", is_holding=False)
-    assert track.kind == "mission"
-    assert track.mission == "track_only"
-
-    bin_cmd = parse_voice_intent("Throw it in the trash bin", is_holding=True)
-    assert bin_cmd.kind == "mission"
-    assert bin_cmd.mission == "throw_bin"
-
-    stop_cmd = parse_voice_intent("Stop freeze!", is_holding=True)
-    assert stop_cmd.kind == "stop"
-
-    park_cmd = parse_voice_intent("Park and rest", is_holding=False)
-    assert park_cmd.kind == "rest"
+    # Everything else is strictly ignored (single-command mode)
+    assert parse_voice_intent("Hey look at me", is_holding=False).kind == "ignore"
+    assert parse_voice_intent("Park and rest", is_holding=False).kind == "ignore"
+    assert parse_voice_intent("Stop freeze!", is_holding=True).kind == "ignore"
+    assert parse_voice_intent("What's the weather like?", is_holding=False).kind == "ignore"
 
 
 def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
@@ -228,10 +220,17 @@ def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
         assert client.get("/api/history/..%2Fetc/shot/passwd").status_code in (400, 404)
         assert client.delete(f"/api/history/{run_id}").status_code == 200
 
-        # Local voice status endpoint
+        # Local voice status & one-shot lock until Park resets it
         r_voice = client.get("/api/voice/status")
         assert r_voice.status_code == 200
-        assert "model" in r_voice.json()
+        assert r_voice.json()["locked"] is False
+        app.state.runtime.voice_locked = True
+        assert client.get("/api/voice/status").json()["locked"] is True
+        r_blocked = client.post("/api/voice/utterance", content=b"1234", headers={"Content-Type": "audio/webm"})
+        assert r_blocked.status_code == 200
+        assert r_blocked.json()["rejected"] == "locked_until_park"
+        assert client.post("/api/arm/rest", json={"release_after": False}).json()["voice_locked"] is False
+        assert client.get("/api/voice/status").json()["locked"] is False
 
         r_estop = client.post("/api/stop")
         assert r_estop.status_code == 200
