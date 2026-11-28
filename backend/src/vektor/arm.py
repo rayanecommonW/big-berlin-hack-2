@@ -1,4 +1,4 @@
-"""Safe high-level 7-DoF arm controller: smooth trajectories, visual servoing, and throwing."""
+"""Safe high-level 7-DoF arm controller: rear/front visual servoing, 2-POV stereo depth, paper pickup, and throws."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import asyncio
 import logging
 import math
 import time
-from typing import Callable
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -23,6 +24,10 @@ from .servo_bus import (
     tick_to_angle,
     tick_to_norm,
 )
+from .vision import pixel_to_table_point, pixel_to_world_ray, triangulate_two_rays
+
+if TYPE_CHECKING:
+    from .vision import OfflineVisionEngine
 
 log = logging.getLogger("vektor.arm")
 
@@ -35,22 +40,26 @@ class ArmStopped(ArmError):
     """Interrupted by emergency stop."""
 
 
-# Verified high-clearance outward-facing 7-DoF poses (degrees: j1..j7)
-# Wrist tilted level-to-slightly-up so gripper camera sees human faces across the room above laptops.
+# Verified high-clearance 7-DoF poses (degrees: j1..j7)
+# REAR_SCAN_POSE bends cleanly over the base to look BEHIND the table (-Y) at people/lounge (min_z=0.165 m).
+REAR_SCAN_POSE_DEG = [0.0, -35.0, -55.0, -55.0, 0.0, -35.0, 0.0]
+# FRONT_SCAN_POSE looks forward across the table (+Y) clearing laptops (min_z=0.18 m).
 SCAN_POSE_DEG = [0.0, -18.0, -28.0, 12.0, 0.0, 4.0, 0.0]
-HOME_POSE_DEG = [0.0, -20.0, -26.0, 16.0, 0.0, 10.0, 0.0]
+HOME_POSE_DEG = [0.0, -35.0, -55.0, -55.0, 0.0, -35.0, 0.0]
+# TABLE_LOOK_POSE looks down & slightly forward on the open side of the table to spot paper objects.
+TABLE_LOOK_POSE_DEG = [-18.0, -24.0, -24.0, 34.0, 0.0, 56.0, 0.0]
 PICKUP_READY_DEG = [0.0, -12.0, -18.0, 26.0, 0.0, 32.0, 0.0]
-REST_POSE_DEG = [0.0, -78.0, 75.0, -12.0, 0.0, -55.0, 0.0]
 
-# High-clearance overhand throwing arc (clears desk & laptop by >22 cm throughout swing)
+# Forward overhand throw (+Y, clears desk & laptop by >18 cm)
 THROW_WINDUP_DEG = [-60.0, -55.0, -30.0, 0.0, -25.0, 0.0]  # j2..j7
 THROW_END_DEG = [-18.0, -16.0, 6.0, 0.0, 6.0, 0.0]  # j2..j7
-THROW_RELEASE_TIMING = {
-    "high": 0.055,
-    "normal": 0.082,
-    "flat": 0.115,
-    "fake": 0.082,
-}
+THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0.082}
+
+# Over-the-shoulder BACKWARD throw (-Y, behind the table toward Rayane/crowd, min_z=0.143 m)
+# Releases on the upward-backward arc (+12°..+42° elevation) before the apex so paper arcs cleanly behind the table
+BACK_WINDUP_DEG = [-15.0, -10.0, 20.0, 0.0, 15.0, 0.0]  # j2..j7 (starts high above laptop)
+BACK_END_DEG = [-55.0, -55.0, -45.0, 0.0, -35.0, 0.0]  # j2..j7 (whips up & back over base)
+BACK_RELEASE_TIMING = {"high": 0.068, "normal": 0.092, "flat": 0.118, "fake": 0.092}
 
 
 class VektorArm:
@@ -70,11 +79,13 @@ class VektorArm:
         self._cmd_q: np.ndarray | None = None
         self._bias = np.zeros(len(ARM_IDS), dtype=float)
         self.holding: bool = False
-        self.paper_override: bool = False  # user can confirm light paper held in jaws
+        self.paper_override: bool = False
+        self.rear_mode: bool = True  # Default: target people BEHIND the table (-Y)
         self.activity: str = "idle"
         self.pan_deg: float = 0.0
         self.tilt_deg: float = 0.0
         self.last_throw: dict | None = None
+        self.last_stereo: dict | None = None
         self.on_plan: Callable[[list[list[float]]], None] | None = None
 
     @property
@@ -95,13 +106,17 @@ class VektorArm:
             dtype=float,
         )
 
-    def q_goal(self) -> np.ndarray:
-        vals = []
-        for sid in ARM_IDS:
-            r = self.bus.readings[sid]
-            t = r.goal_tick if r.torque else r.tick
-            vals.append(tick_to_angle(self.bus.calibration[sid], t))
-        return np.array(vals, dtype=float)
+    def tcp_matrix(self) -> np.ndarray | None:
+        if not self.connected:
+            return None
+        return self.kin.fk(self.q())
+
+    def is_facing_rear(self) -> bool:
+        T = self.tcp_matrix()
+        if T is None:
+            return self.rear_mode
+        # Approach vector +Z of tool frame pointing into -Y hemisphere => rear over-the-shoulder view
+        return float(T[1, 2]) < -0.20
 
     def gripper_open(self) -> float:
         if GRIPPER_ID not in self.bus.readings:
@@ -127,9 +142,9 @@ class VektorArm:
     def current_tilt_deg(self) -> float:
         if not self.connected:
             return self.tilt_deg
-        # Relative tilt around SCAN_POSE_DEG[5] (wrist pitch j6)
+        ref = REAR_SCAN_POSE_DEG[5] if self.is_facing_rear() else SCAN_POSE_DEG[5]
         j6_deg = math.degrees(float(self.q()[5]))
-        return round(max(-30.0, min(30.0, j6_deg - SCAN_POSE_DEG[5])), 1)
+        return round(max(-30.0, min(30.0, j6_deg - ref)), 1)
 
     def _check_safe(self, q_rad: np.ndarray) -> str | None:
         g = self.kin.geometry(q_rad)
@@ -178,7 +193,7 @@ class VektorArm:
         self,
         q_target_rad,
         *,
-        speed: float = 0.75,
+        speed: float = 0.72,
         label: str = "moving",
         check_clearance: bool = True,
     ) -> dict:
@@ -227,8 +242,7 @@ class VektorArm:
                     tick_n += 1
                     await asyncio.sleep(max(0.0, t0 + tick_n * dt - time.monotonic()))
 
-                # Brief settle
-                settle_end = time.monotonic() + 0.35
+                settle_end = time.monotonic() + 0.32
                 while time.monotonic() < settle_end:
                     if self._stop_evt.is_set():
                         raise ArmStopped("Emergency stop triggered")
@@ -280,7 +294,7 @@ class VektorArm:
             try:
                 closed_tick = self._gripper_tick(0.0)
                 await self.bus.write_goals({GRIPPER_ID: closed_tick})
-                await asyncio.sleep(0.65)
+                await asyncio.sleep(0.85)
                 reached = self.gripper_open()
                 self.holding = reached > self.cfg.holding_min_open
                 if self.holding:
@@ -296,50 +310,190 @@ class VektorArm:
             finally:
                 self.activity = "idle"
 
-    async def go_scan_pose(self, pan_deg: float = 0.0, tilt_deg: float = 0.0, speed: float = 0.65) -> dict:
+    async def go_scan_pose(
+        self,
+        pan_deg: float = 0.0,
+        tilt_deg: float = 0.0,
+        speed: float = 0.65,
+        rear: bool | None = None,
+    ) -> dict:
+        use_rear = self.rear_mode if rear is None else bool(rear)
+        self.rear_mode = use_rear
         pan = max(-75.0, min(75.0, float(pan_deg)))
         tilt = max(-30.0, min(30.0, float(tilt_deg)))
-        deg = list(SCAN_POSE_DEG)
-        deg[0] = pan
-        deg[5] = SCAN_POSE_DEG[5] + tilt
-        return await self.move_joints(np.radians(deg), speed=speed, label="scanning")
+        base = list(REAR_SCAN_POSE_DEG if use_rear else SCAN_POSE_DEG)
+        base[0] = pan
+        # In rear over-the-shoulder view, positive wrist pitch tilts the inverted camera UP, so invert sign for intuitive tilt
+        base[5] = base[5] + (-tilt if use_rear else tilt)
+        return await self.move_joints(np.radians(base), speed=speed, label="rear_scanning" if use_rear else "scanning")
 
     async def go_home(self, speed: float = 0.65) -> dict:
-        return await self.move_joints(np.radians(HOME_POSE_DEG), speed=speed, label="homing")
+        return await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=speed, rear=self.rear_mode)
 
     async def go_pickup_ready(self, speed: float = 0.6) -> dict:
         await self.move_joints(np.radians(PICKUP_READY_DEG), speed=speed, label="pickup_ready")
         await self.set_gripper(1.0, label="pickup_open")
         return {"ok": True, "status": "ready_for_paper"}
 
-    async def step_pan_tilt(self, pan_delta_deg: float, tilt_delta_deg: float, speed: float = 0.95) -> dict:
+    async def step_pan_tilt(self, pan_delta_deg: float, tilt_delta_deg: float, speed: float = 0.90) -> dict:
         cur_pan = self.current_pan_deg()
         cur_tilt = self.current_tilt_deg()
-        new_pan = max(-75.0, min(75.0, cur_pan + float(pan_delta_deg)))
+        # Positive delta from camera right (+offset_x) maps to -j1 rotation around +Z in both front & rear upright views
+        new_pan = max(-75.0, min(75.0, cur_pan - float(pan_delta_deg)))
         new_tilt = max(-30.0, min(30.0, cur_tilt + float(tilt_delta_deg)))
-        deg = list(SCAN_POSE_DEG)
-        deg[0] = new_pan
-        deg[5] = SCAN_POSE_DEG[5] + new_tilt
-        return await self.move_joints(np.radians(deg), speed=speed, label="tracking")
+        return await self.go_scan_pose(pan_deg=new_pan, tilt_deg=new_tilt, speed=speed, rear=self.rear_mode)
 
-    async def execute_throw(self, pan_deg: float | None = None, style: str = "normal", dry: bool = False) -> dict:
-        """Safe, high-clearance 7-DoF overhand throw toward `pan_deg`."""
+    async def triangulate_target_2pov(self, vision: OfflineVisionEngine) -> dict:
+        """Multi-POV stereo depth triangulation: shifts wrist camera laterally to compute 3D target [x,y,z]."""
+        pan0 = self.current_pan_deg()
+        tilt0 = self.current_tilt_deg()
+        await asyncio.sleep(0.25)
+        pkt1 = vision.get_packet()
+        T1 = self.tcp_matrix()
+        if not pkt1.visible or not pkt1.pixel_center or T1 is None:
+            return {"ok": False, "error": "No visible target in POV 1 to triangulate"}
+
+        o1, d1 = pixel_to_world_ray(
+            pkt1.pixel_center[0], pkt1.pixel_center[1], pkt1.width, pkt1.height, T1, flipped_180=pkt1.flipped_180
+        )
+
+        # Shift laterally by 16 degrees (~11-15 cm physical baseline) to capture POV 2
+        shift = -16.0 if pan0 > 15.0 else 16.0
+        await self.go_scan_pose(pan_deg=pan0 + shift, tilt_deg=tilt0, speed=0.8, rear=self.rear_mode)
+        await asyncio.sleep(0.45)
+        pkt2 = vision.get_packet()
+        T2 = self.tcp_matrix()
+
+        # Return smoothly to original sighting pan
+        await self.go_scan_pose(pan_deg=pan0, tilt_deg=tilt0, speed=0.8, rear=self.rear_mode)
+
+        result: dict = {
+            "ok": True,
+            "target_type": pkt1.target_type,
+            "conf": pkt1.conf,
+            "pov1_cam": [round(float(v), 3) for v in o1],
+            "pov2_cam": [round(float(v), 3) for v in (T2[:3, 3] if T2 is not None else o1)],
+            "timestamp": time.time(),
+        }
+
+        if pkt2.visible and pkt2.pixel_center and T2 is not None:
+            o2, d2 = pixel_to_world_ray(
+                pkt2.pixel_center[0], pkt2.pixel_center[1], pkt2.width, pkt2.height, T2, flipped_180=pkt2.flipped_180
+            )
+            result["pov2_cam"] = [round(float(v), 3) for v in o2]
+            tri = triangulate_two_rays(o1, d1, o2, d2)
+            pinhole_d = pkt1.pinhole_depth_m or pkt2.pinhole_depth_m or 1.2
+            # Accept stereo triangulation when rays converge cleanly; otherwise blend with pinhole prior
+            if tri is not None and tri["gap_m"] < 0.28 and 0.35 * pinhole_d <= tri["depth_m"] <= 2.4 * pinhole_d:
+                result.update(
+                    pos=tri["pos"],
+                    depth_m=tri["depth_m"],
+                    baseline_m=tri["baseline_m"],
+                    parallax_deg=tri["parallax_deg"],
+                    gap_m=tri["gap_m"],
+                    method="stereo_2pov",
+                )
+            else:
+                fused_pos = o1 + d1 * pinhole_d
+                result.update(
+                    pos=[round(float(v), 3) for v in fused_pos],
+                    depth_m=round(pinhole_d, 2),
+                    baseline_m=round(float(np.linalg.norm(o2 - o1)), 3),
+                    parallax_deg=tri["parallax_deg"] if tri else 0.0,
+                    method="stereo_pinhole_fused",
+                )
+        else:
+            pinhole_d = pkt1.pinhole_depth_m or 1.2
+            fused_pos = o1 + d1 * pinhole_d
+            result.update(
+                pos=[round(float(v), 3) for v in fused_pos],
+                depth_m=round(pinhole_d, 2),
+                baseline_m=0.0,
+                parallax_deg=0.0,
+                method="pinhole_single",
+            )
+
+        self.last_stereo = result
+        return result
+
+    async def grab_paper_from_table(self, vision: OfflineVisionEngine) -> dict:
+        """Look down at the table, locate a papery object, grasp it safely, and swing back to rear view."""
+        prev_mode = vision.target_mode
+        vision.target_mode = "paper"
+        try:
+            await self.set_gripper(1.0, label="open_for_paper")
+            await self.move_joints(np.radians(TABLE_LOOK_POSE_DEG), speed=0.58, label="scanning_table_paper")
+            await asyncio.sleep(0.65)
+            pkt = vision.get_packet()
+            T = self.tcp_matrix()
+            target_xy = [0.08, 0.22]
+            found_vision = False
+            if pkt.visible and pkt.target_type == "paper" and pkt.pixel_center and T is not None:
+                pt = pixel_to_table_point(
+                    pkt.pixel_center[0], pkt.pixel_center[1], pkt.width, pkt.height, T, table_z=0.018, flipped_180=False
+                )
+                if pt is not None:
+                    tx = max(-0.20, min(0.20, float(pt[0])))
+                    ty = max(0.16, min(0.29, float(pt[1])))
+                    target_xy = [round(tx, 3), round(ty, 3)]
+                    found_vision = True
+
+            # Solve safe hover + gentle table grasp via 7-DoF IK
+            approach_down = np.array([0.0, 0.25, -0.968], dtype=float)
+            ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.13], approach=approach_down, q_seed=self.q())
+            ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.036], approach=approach_down, q_seed=q_hover if ok_h else self.q())
+
+            if ok_h and ok_g:
+                await self.move_joints(q_hover, speed=0.55, label="hovering_paper")
+                await self.move_joints(q_grasp, speed=0.38, label="descending_paper", check_clearance=False)
+                g_res = await self.grasp()
+                await self.move_joints(q_hover, speed=0.55, label="lifting_paper", check_clearance=False)
+            else:
+                # Safe fallback: move to pickup ready so user can tap paper into jaws
+                await self.go_pickup_ready(speed=0.55)
+                await asyncio.sleep(0.4)
+                g_res = await self.grasp()
+
+            # Light paper can sit in closed jaws without stalling servo width; confirm loaded
+            self.paper_override = True
+            await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=0.60, rear=True)
+            return {
+                "ok": True,
+                "found_by_vision": found_vision,
+                "table_xy": target_xy,
+                "gripper": g_res,
+                "holding": self.is_holding_paper,
+            }
+        finally:
+            vision.target_mode = prev_mode
+
+    async def execute_throw(
+        self,
+        pan_deg: float | None = None,
+        style: str = "normal",
+        dry: bool = False,
+        behind: bool | None = None,
+    ) -> dict:
+        """Safe, high-clearance 7-DoF throw: over-the-shoulder (-Y behind table) or forward (+Y)."""
+        use_behind = self.rear_mode if behind is None else bool(behind)
         target_pan = self.current_pan_deg() if pan_deg is None else max(-75.0, min(75.0, float(pan_deg)))
-        style = style if style in THROW_RELEASE_TIMING else "normal"
+        timings = BACK_RELEASE_TIMING if use_behind else THROW_RELEASE_TIMING
+        style = style if style in timings else "normal"
         release_flag = not (dry or style == "fake")
-        release_at = THROW_RELEASE_TIMING[style]
+        release_at = timings[style]
 
-        # 1. Smoothly wind up high above base
-        wind_deg = [target_pan, *THROW_WINDUP_DEG]
-        await self.move_joints(np.radians(wind_deg), speed=0.72, label="winding_up")
+        wind_joints = BACK_WINDUP_DEG if use_behind else THROW_WINDUP_DEG
+        end_joints = BACK_END_DEG if use_behind else THROW_END_DEG
+
+        await self.move_joints(np.radians([target_pan, *wind_joints]), speed=0.68, label="winding_up")
         await asyncio.sleep(0.18)
 
-        # 2. High-speed catapult whip & timed mid-arc release
-        end_rad = self.kin.clamp(np.radians([target_pan, *THROW_END_DEG]), margin=self.cfg.limit_margin_rad)
+        end_rad = self.kin.clamp(np.radians([target_pan, *end_joints]), margin=self.cfg.limit_margin_rad)
         out: dict = {
             "released": False,
             "pan_deg": round(target_pan, 1),
             "style": style,
+            "behind": use_behind,
             "dry_run": not release_flag,
             "release_at_s": release_at,
             "release_speed_mps": 0.0,
@@ -348,7 +502,7 @@ class VektorArm:
         }
         async with self._lock:
             self._stop_evt.clear()
-            self.activity = "throwing"
+            self.activity = "throwing_behind" if use_behind else "throwing"
             try:
                 await self.bus.write_acc({sid: 0 for sid in ALL_IDS})
                 await self.bus.write_speed({sid: 0 for sid in ALL_IDS})
@@ -360,8 +514,9 @@ class VektorArm:
                 await self.bus.write_goals(self._arm_ticks(end_rad))
                 opened = False
                 peak_speed = 0.0
-                peak_elev = 32.0
-                fwd = np.array([math.sin(math.radians(target_pan)), math.cos(math.radians(target_pan)), 0.0])
+                peak_elev = 28.0
+                dir_rad = math.radians(target_pan) + (math.pi if use_behind else 0.0)
+                fwd = np.array([-math.sin(dir_rad), math.cos(dir_rad), 0.0])
 
                 while time.monotonic() - t0 < 0.85:
                     if self._stop_evt.is_set():
@@ -379,19 +534,19 @@ class VektorArm:
                         v = self.kin.jacobian(q_now)[:3] @ qd
                         vh, vz = float(v @ fwd), float(v[2])
                         spd = math.hypot(vh, vz)
-                        if spd > peak_speed and vh > 0.2:
+                        if spd > peak_speed and vh > 0.2 and vz > -0.15:
                             peak_speed = spd
                             peak_elev = math.degrees(math.atan2(vz, max(0.05, vh)))
                         if opened and not out["released"] and elapsed >= release_at + 0.03:
                             p = self.kin.fk(q_now)[:3, 3]
-                            rng = max(0.25, float(p[1]) + max(0.2, vh) * (max(0.1, vz) + math.sqrt(vz * vz + 2 * 9.81 * max(0.1, float(p[2])))) / 9.81)
+                            rng = max(0.3, max(0.2, vh) * (max(0.1, vz) + math.sqrt(vz * vz + 2 * 9.81 * max(0.1, float(p[2])))) / 9.81)
                             out.update(
                                 released=True,
                                 release_speed_mps=round(max(spd, peak_speed), 2),
                                 release_elev_deg=round(peak_elev, 1),
                                 estimated_range_m=round(rng, 2),
                             )
-                    if elapsed > 0.36 and float(np.max(np.abs(qd))) < 0.25:
+                    if elapsed > 0.38 and float(np.max(np.abs(qd))) < 0.25:
                         break
                     await asyncio.sleep(0.005)
 
@@ -413,7 +568,7 @@ class VektorArm:
                 self.activity = "idle"
 
         await asyncio.sleep(0.2)
-        await self.go_scan_pose(pan_deg=target_pan, tilt_deg=0.0, speed=0.75)
+        await self.go_scan_pose(pan_deg=target_pan, tilt_deg=0.0, speed=0.72, rear=use_behind)
         self.last_throw = out
         return out
 
@@ -476,6 +631,8 @@ class VektorArm:
             "torque": self.torque_on,
             "busy": self._lock.locked(),
             "activity": self.activity,
+            "rear_mode": self.rear_mode,
+            "facing_rear": self.is_facing_rear(),
             "pan_deg": self.current_pan_deg(),
             "tilt_deg": self.current_tilt_deg(),
             "joints": joints,
@@ -485,6 +642,7 @@ class VektorArm:
                 "holding": self.is_holding_paper,
             },
             "ee": ee,
+            "target_3d": self.last_stereo,
             "health": {
                 "max_temp_c": max_temp,
                 "min_volt": round(min_volt if min_volt < 90 else 0.0, 1),

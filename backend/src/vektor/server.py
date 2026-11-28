@@ -34,12 +34,15 @@ class MissionRequest(BaseModel):
     mission: Literal["throw_person", "throw_bin", "track_only", "pickup", "idle"] = "throw_person"
     user_cmd: str = Field(default="", max_length=160)
     assume_holding: bool = False
+    rear_mode: bool = True
+    grab_first: bool = False
 
 
 class ThrowRequest(BaseModel):
     pan_deg: float | None = Field(default=None, ge=-75.0, le=75.0)
     style: Literal["flat", "normal", "high", "fake"] = "normal"
     dry: bool = False
+    behind: bool | None = None
 
 
 class TorqueRequest(BaseModel):
@@ -53,6 +56,7 @@ class GripperRequest(BaseModel):
 class PanTiltRequest(BaseModel):
     pan_deg: float = Field(ge=-75.0, le=75.0)
     tilt_deg: float = Field(default=0.0, ge=-30.0, le=30.0)
+    rear: bool | None = None
 
 
 class PaperStateRequest(BaseModel):
@@ -94,7 +98,12 @@ class VektorRuntime:
         self.bus: ServoBus = self._create_bus()
         self.arm = VektorArm(self.bus, cfg)
         self.vision = OfflineVisionEngine(cfg)
-        self.vision.set_arm_pose_providers(self.arm.current_pan_deg, self.arm.current_tilt_deg)
+        self.vision.set_arm_pose_providers(
+            self.arm.current_pan_deg,
+            self.arm.current_tilt_deg,
+            rear_fn=self.arm.is_facing_rear,
+            tcp_fn=self.arm.tcp_matrix,
+        )
         self.slm = LocalSLMEngine(cfg)
         self.ch = ClickHouseTelemetry(cfg)
 
@@ -190,11 +199,25 @@ class VektorRuntime:
                     "offset_y": pkt.offset_y,
                     "size": pkt.size,
                     "conf": pkt.conf,
+                    "flipped_180": pkt.flipped_180,
+                    "pinhole_depth_m": pkt.pinhole_depth_m,
+                    "world_pos_3d": pkt.world_pos_3d,
                     "fps": pkt.fps,
                     "inference_ms": pkt.inference_ms,
                     "source": pkt.source,
                     "detections": pkt.all_detections,
                 }
+                # Continuously project live face into 3D twin unless fresh 2-POV stereo lock (<8s) is active
+                stereo = self.arm.last_stereo
+                if pkt.visible and pkt.world_pos_3d and (stereo is None or time.time() - stereo.get("timestamp", 0) > 8.0):
+                    snap["target_3d"] = {
+                        "pos": pkt.world_pos_3d,
+                        "depth_m": pkt.pinhole_depth_m,
+                        "target_type": pkt.target_type,
+                        "conf": pkt.conf,
+                        "method": "pinhole_live",
+                        "timestamp": time.time(),
+                    }
                 snap["autonomous"] = {
                     "running": self.auto_running,
                     "mission": self.mission,
@@ -240,8 +263,16 @@ class VektorRuntime:
                 }
             )
 
-    async def start_autonomous(self, mission: str, user_cmd: str = "", assume_holding: bool = False) -> dict[str, Any]:
+    async def start_autonomous(
+        self,
+        mission: str,
+        user_cmd: str = "",
+        assume_holding: bool = False,
+        rear_mode: bool = True,
+        grab_first: bool = False,
+    ) -> dict[str, Any]:
         await self.stop_autonomous()
+        self.arm.rear_mode = rear_mode
         if assume_holding:
             self.arm.paper_override = True
         self.mission = mission
@@ -249,9 +280,9 @@ class VektorRuntime:
         self.vision.target_mode = "bin" if mission == "throw_bin" else "face"
         self.locked_frames = 0
         self.auto_running = True
-        self.emit("mission_start", mission=mission, user_cmd=self.user_cmd, model=self.slm.active_variant)
-        self._auto_task = asyncio.create_task(self._autonomous_loop(), name="vektor-auto")
-        return {"ok": True, "mission": mission, "user_cmd": self.user_cmd}
+        self.emit("mission_start", mission=mission, user_cmd=self.user_cmd, rear_mode=rear_mode, grab_first=grab_first)
+        self._auto_task = asyncio.create_task(self._autonomous_loop(grab_first=grab_first), name="vektor-auto")
+        return {"ok": True, "mission": mission, "user_cmd": self.user_cmd, "rear_mode": rear_mode}
 
     async def stop_autonomous(self) -> None:
         self.auto_running = False
@@ -270,12 +301,16 @@ class VektorRuntime:
         await self.arm.stop()
         self.emit("estop", text="Emergency stop executed — holding position")
 
-    async def _autonomous_loop(self) -> None:
+    async def _autonomous_loop(self, grab_first: bool = False) -> None:
         try:
-            # First lift gently to scan pose facing outward
-            if self.mission in ("throw_person", "throw_bin", "track_only"):
-                await self.arm.go_scan_pose(pan_deg=self.arm.current_pan_deg(), tilt_deg=0.0, speed=0.65)
-                await asyncio.sleep(0.25)
+            if grab_first:
+                self.emit("log", level="info", text="Grabbing paper from table before scanning behind table...")
+                await self.arm.grab_paper_from_table(self.vision)
+            elif self.mission in ("throw_person", "throw_bin", "track_only"):
+                await self.arm.go_scan_pose(
+                    pan_deg=self.arm.current_pan_deg(), tilt_deg=0.0, speed=0.62, rear=self.arm.rear_mode
+                )
+                await asyncio.sleep(0.35)
 
             pending_cmd = self.user_cmd
             step_period = 1.0 / max(1.0, self.cfg.decision_hz)
@@ -390,8 +425,14 @@ class VektorRuntime:
                 elif dec.action == "aim_lock":
                     await asyncio.sleep(0.16)
                 elif dec.action == "throw":
+                    # Run live 2-POV stereo depth triangulation before throwing so 3D target & distance appear in twin!
+                    stereo = await self.arm.triangulate_target_2pov(self.vision)
+                    if stereo.get("ok"):
+                        self.emit("stereo_3d", **stereo)
                     dry = dec.throw_style == "fake"
-                    res = await self.arm.execute_throw(pan_deg=pan_deg, style=dec.throw_style, dry=dry)
+                    res = await self.arm.execute_throw(
+                        pan_deg=self.arm.current_pan_deg(), style=dec.throw_style, dry=dry, behind=self.arm.rear_mode
+                    )
                     self.emit("throw_complete", **res)
                     await self.ch.record_throw(
                         {
@@ -482,6 +523,21 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
     @app.get("/api/state")
     async def api_state():
         snap = rt.arm.snapshot()
+        pkt = rt.vision.get_packet()
+        snap["vision"] = {
+            "visible": pkt.visible,
+            "target_type": pkt.target_type,
+            "offset_x": pkt.offset_x,
+            "offset_y": pkt.offset_y,
+            "size": pkt.size,
+            "conf": pkt.conf,
+            "flipped_180": pkt.flipped_180,
+            "pinhole_depth_m": pkt.pinhole_depth_m,
+            "world_pos_3d": pkt.world_pos_3d,
+            "fps": pkt.fps,
+            "inference_ms": pkt.inference_ms,
+            "source": pkt.source,
+        }
         snap["slm"] = await rt.slm.health_check()
         snap["clickhouse_online"] = rt.ch.available
         return snap
@@ -546,7 +602,28 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
     async def api_scan_pose(req: PanTiltRequest):
         try:
             await rt.stop_autonomous()
-            return await rt.arm.go_scan_pose(pan_deg=req.pan_deg, tilt_deg=req.tilt_deg)
+            return await rt.arm.go_scan_pose(pan_deg=req.pan_deg, tilt_deg=req.tilt_deg, rear=req.rear)
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/triangulate")
+    async def api_triangulate():
+        try:
+            await rt.stop_autonomous()
+            res = await rt.arm.triangulate_target_2pov(rt.vision)
+            if res.get("ok"):
+                rt.emit("stereo_3d", **res)
+            return res
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/grab_paper")
+    async def api_grab_paper():
+        try:
+            await rt.stop_autonomous()
+            res = await rt.arm.grab_paper_from_table(rt.vision)
+            rt.emit("log", level="info", text=f"Paper grab done (vision={res['found_by_vision']}, xy={res['table_xy']})")
+            return res
         except ArmError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -582,7 +659,7 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
     async def api_throw(req: ThrowRequest):
         try:
             await rt.stop_autonomous()
-            res = await rt.arm.execute_throw(pan_deg=req.pan_deg, style=req.style, dry=req.dry)
+            res = await rt.arm.execute_throw(pan_deg=req.pan_deg, style=req.style, dry=req.dry, behind=req.behind)
             rt.emit("throw_complete", **res)
             await rt.ch.record_throw(
                 {
@@ -614,7 +691,13 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
     # ---- Autonomous Distil Labs SLM Policy
     @app.post("/api/mission/start")
     async def api_mission_start(req: MissionRequest):
-        return await rt.start_autonomous(req.mission, req.user_cmd, assume_holding=req.assume_holding)
+        return await rt.start_autonomous(
+            req.mission,
+            req.user_cmd,
+            assume_holding=req.assume_holding,
+            rear_mode=req.rear_mode,
+            grab_first=req.grab_first,
+        )
 
     @app.post("/api/mission/stop")
     async def api_mission_stop():

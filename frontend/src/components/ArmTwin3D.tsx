@@ -32,66 +32,93 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setClearColor(0x000000, 0);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.18;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(34, 1, 0.02, 20);
-    camera.position.set(0.62, 0.48, 0.62);
+    const camera = new THREE.PerspectiveCamera(36, 1, 0.02, 25);
+    // Framed to show the 7-DoF arm on the desk AND targets 0.6–2.2 m behind the table (-Y => +Z in Three.js)
+    camera.position.set(1.08, 0.72, 1.15);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.target.set(0, 0.19, -0.14);
-    controls.minDistance = 0.25;
-    controls.maxDistance = 2.6;
+    controls.target.set(0, 0.24, 0.22);
+    controls.minDistance = 0.28;
+    controls.maxDistance = 5.2;
     controls.maxPolarAngle = Math.PI * 0.49;
 
     // Industrial dark studio lighting (emerald key + cyan rim + warm coral accent)
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x090d16, 0.9);
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x090d16, 0.95);
     scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xffffff, 1.8);
-    key.position.set(1.2, 2.0, 1.1);
+    const key = new THREE.DirectionalLight(0xffffff, 1.85);
+    key.position.set(1.4, 2.4, 1.3);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0x06b6d4, 0.9);
-    rim.position.set(-1.3, 0.9, -1.0);
+    const rim = new THREE.DirectionalLight(0x06b6d4, 0.95);
+    rim.position.set(-1.5, 1.0, -1.2);
     scene.add(rim);
 
-    const accent = new THREE.PointLight(0xf97316, 0.45, 2.5);
-    accent.position.set(0.4, 0.35, -0.5);
+    const accent = new THREE.PointLight(0xf97316, 0.5, 3.2);
+    accent.position.set(0.5, 0.45, 0.8);
     scene.add(accent);
 
-    // Architectural dark carbon grid floor (completely distinct visual identity)
+    // Architectural dark carbon grid floor covering both desk & behind-table stereo space
     const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(0.95, 64),
+      new THREE.CircleGeometry(2.4, 72),
       new THREE.MeshStandardMaterial({ color: 0x0c1018, roughness: 0.88, metalness: 0.12 }),
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const grid = new THREE.GridHelper(1.4, 28, 0x1e293b, 0x131a26);
+    const grid = new THREE.GridHelper(3.6, 36, 0x1e293b, 0x121824);
     grid.position.y = 0.001;
     scene.add(grid);
 
-    // Outward throw sector arc (polar guide on the floor facing +Y in robot frame => -Z in Three.js)
-    const ringGeo = new THREE.RingGeometry(0.36, 0.366, 64, 1, Math.PI * 0.08, Math.PI * 0.84);
-    const ringMat = new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide, transparent: true, opacity: 0.45 });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.002;
-    scene.add(ring);
-
-    // World group converts Z-up robot coordinates to Y-up Three.js coordinates
+    // World group converts Z-up robot coordinates (x, y, z) to Y-up Three.js coordinates (x, z, -y)
     const world = new THREE.Group();
     world.rotation.x = -Math.PI / 2;
     scene.add(world);
+
+    // Subtle tabletop deck slab in front of robot base (+Y side in robot frame)
+    const deskMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.92, 0.58, 0.014),
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.8, metalness: 0.18, transparent: true, opacity: 0.72 }),
+    );
+    deskMesh.position.set(0, 0.24, -0.008);
+    deskMesh.receiveShadow = true;
+    world.add(deskMesh);
+
+    const deskBorder = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(0.92, 0.58, 0.015)),
+      new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.65 }),
+    );
+    deskBorder.position.copy(deskMesh.position);
+    world.add(deskBorder);
+
+    // Behind-table throw sector arcs (-Y hemisphere in robot coords: angles -PI*0.92 to -PI*0.08)
+    for (const [radius, opacity] of [
+      [0.65, 0.45],
+      [1.25, 0.3],
+      [1.85, 0.18],
+    ] as const) {
+      const arcGeo = new THREE.RingGeometry(radius, radius + 0.008, 64, 1, -Math.PI * 0.92, Math.PI * 0.84);
+      const arcMat = new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity,
+      });
+      const arc = new THREE.Mesh(arcGeo, arcMat);
+      arc.position.z = 0.003;
+      world.add(arc);
+    }
 
     // End-effector trail & planned trajectory lines
     const trailGeo = new THREE.BufferGeometry();
@@ -105,6 +132,79 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     const planLine = new THREE.Line(planGeo, planMat);
     world.add(planLine);
     planLineRef.current = planLine;
+
+    // ---------- 3D Detected Face / Target Avatar + Ballistic Arc + 2-POV Stereo Rays ----------
+    const targetGroup = new THREE.Group();
+    targetGroup.visible = false;
+    world.add(targetGroup);
+
+    const headMat = new THREE.MeshStandardMaterial({
+      color: 0x06b6d4,
+      emissive: 0x0891b2,
+      emissiveIntensity: 0.55,
+      roughness: 0.28,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.085, 28, 22), headMat);
+    headMesh.castShadow = true;
+    targetGroup.add(headMesh);
+
+    // Subtle visor band & eyes facing the arm (+Y in robot frame when behind table)
+    const visorMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.9 });
+    const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.013, 12, 12), visorMat);
+    leftEye.position.set(-0.028, 0.076, 0.016);
+    const rightEye = new THREE.Mesh(new THREE.SphereGeometry(0.013, 12, 12), visorMat);
+    rightEye.position.set(0.028, 0.076, 0.016);
+    targetGroup.add(leftEye, rightEye);
+
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const haloRing = new THREE.Mesh(new THREE.RingGeometry(0.115, 0.132, 48), haloMat);
+    targetGroup.add(haloRing);
+
+    // Vertical drop-line & ground bullseye ring in robot XY plane
+    const dropGeo = new THREE.BufferGeometry();
+    const dropMat = new THREE.LineBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.55 });
+    const dropLine = new THREE.Line(dropGeo, dropMat);
+    dropLine.visible = false;
+    world.add(dropLine);
+
+    const floorMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.09, 0.12, 36),
+      new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide, transparent: true, opacity: 0.65 }),
+    );
+    floorMarker.visible = false;
+    world.add(floorMarker);
+
+    // Projected parabolic ballistic throw arc from gripper TCP to 3D face
+    const ballisticGeo = new THREE.BufferGeometry();
+    const ballisticMat = new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.85 });
+    const ballisticLine = new THREE.Line(ballisticGeo, ballisticMat);
+    ballisticLine.visible = false;
+    world.add(ballisticLine);
+
+    // 2-POV stereo triangulation markers & intersecting camera rays
+    const povMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const pov1Dot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 14, 14), povMat);
+    const pov2Dot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 14, 14), povMat);
+    pov1Dot.visible = false;
+    pov2Dot.visible = false;
+    world.add(pov1Dot, pov2Dot);
+
+    const stereoRayGeo = new THREE.BufferGeometry();
+    const stereoRayMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.5 });
+    const stereoRays = new THREE.LineSegments(stereoRayGeo, stereoRayMat);
+    stereoRays.visible = false;
+    world.add(stereoRays);
+
+    const smoothTargetPos = new THREE.Vector3();
+    let hasSmoothTarget = false;
 
     // Load 7-DoF arm URDF with brushed titanium + carbon + emerald-coral gripper finish
     const manager = new THREE.LoadingManager();
@@ -166,7 +266,7 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     ro.observe(host);
     resize();
 
-    renderer.setAnimationLoop(() => {
+    renderer.setAnimationLoop((nowMs) => {
       const snap = snapshotRef.current;
       const robot = robotRef.current;
       if (snap && robot) {
@@ -192,6 +292,84 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
           }
         }
       }
+
+      // Update 3D detected face / target avatar, parabolic throw arc, and 2-POV stereo rays
+      const t3d = snap?.target_3d;
+      const fresh = Boolean(t3d?.pos && (!t3d.timestamp || Date.now() / 1000 - t3d.timestamp < 20));
+      if (fresh && t3d?.pos) {
+        const rawTarget = new THREE.Vector3(t3d.pos[0], t3d.pos[1], Math.max(0.12, t3d.pos[2]));
+        if (!hasSmoothTarget) {
+          smoothTargetPos.copy(rawTarget);
+          hasSmoothTarget = true;
+        } else {
+          smoothTargetPos.lerp(rawTarget, 0.22);
+        }
+
+        targetGroup.visible = true;
+        targetGroup.position.copy(smoothTargetPos);
+        // Orient face eyes toward the robot base (0, 0, z)
+        const yawToBase = Math.atan2(-smoothTargetPos.x, -smoothTargetPos.y);
+        targetGroup.rotation.set(0, 0, -yawToBase);
+
+        // Pulse halo ring gently and color-code by method/type
+        const pulse = 1 + 0.08 * Math.sin(nowMs * 0.005);
+        haloRing.scale.set(pulse, pulse, 1);
+        haloRing.rotation.x = Math.PI * 0.5;
+        const isStereo = t3d.method === 'stereo_2pov';
+        const isBin = t3d.target_type === 'bin';
+        const colHex = isBin ? 0xf97316 : isStereo ? 0x10b981 : 0x06b6d4;
+        headMat.color.setHex(colHex);
+        headMat.emissive.setHex(colHex);
+        haloMat.color.setHex(colHex);
+
+        // Vertical drop line & ground bullseye
+        dropLine.visible = true;
+        dropGeo.setFromPoints([
+          new THREE.Vector3(smoothTargetPos.x, smoothTargetPos.y, 0.006),
+          smoothTargetPos.clone(),
+        ]);
+        floorMarker.visible = true;
+        floorMarker.position.set(smoothTargetPos.x, smoothTargetPos.y, 0.006);
+
+        // Parabolic throw trajectory arc from gripper TCP to 3D face
+        if (snap?.ee?.pos) {
+          const p0 = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
+          const p2 = smoothTargetPos.clone();
+          const mid = p0.clone().lerp(p2, 0.5);
+          mid.z = Math.max(p0.z, p2.z) + Math.min(0.55, 0.2 + p0.distanceTo(p2) * 0.18);
+          const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+          ballisticGeo.setFromPoints(curve.getPoints(28));
+          ballisticLine.visible = true;
+        } else {
+          ballisticLine.visible = false;
+        }
+
+        // 2-POV stereo camera origins & intersecting rays
+        if (t3d.pov1_cam && t3d.pov2_cam) {
+          const c1 = new THREE.Vector3(t3d.pov1_cam[0], t3d.pov1_cam[1], t3d.pov1_cam[2]);
+          const c2 = new THREE.Vector3(t3d.pov2_cam[0], t3d.pov2_cam[1], t3d.pov2_cam[2]);
+          pov1Dot.position.copy(c1);
+          pov2Dot.position.copy(c2);
+          pov1Dot.visible = true;
+          pov2Dot.visible = true;
+          stereoRayGeo.setFromPoints([c1, smoothTargetPos.clone(), c2, smoothTargetPos.clone()]);
+          stereoRays.visible = true;
+        } else {
+          pov1Dot.visible = false;
+          pov2Dot.visible = false;
+          stereoRays.visible = false;
+        }
+      } else {
+        targetGroup.visible = false;
+        dropLine.visible = false;
+        floorMarker.visible = false;
+        ballisticLine.visible = false;
+        pov1Dot.visible = false;
+        pov2Dot.visible = false;
+        stereoRays.visible = false;
+        hasSmoothTarget = false;
+      }
+
       controls.update();
       renderer.render(scene, camera);
     });
@@ -217,11 +395,14 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     line.geometry.setFromPoints(planPath.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
   }, [planPath]);
 
+  const t3d = snapshot?.target_3d;
+
   return (
     <div className="twin-wrap" ref={hostRef}>
       <div className="twin-overlay-top">
         <div className="twin-badge">
-          7-DoF DIGITAL TWIN &bull; {snapshot?.mode === 'real' ? 'HARDWARE SYNC' : 'SIMULATION'}
+          7-DoF TWIN &bull; {snapshot?.mode === 'real' ? 'HARDWARE SYNC' : 'SIMULATION'} &bull;{' '}
+          {snapshot?.facing_rear ? 'REAR (-Y)' : 'FRONT (+Y)'}
         </div>
         <div className="twin-badge">
           TCP:{' '}
@@ -230,13 +411,36 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
             : '—'}
         </div>
       </div>
+
+      {t3d?.pos && (
+        <div className="twin-overlay-top" style={{ top: 42 }}>
+          <div
+            className="twin-badge"
+            style={{
+              borderColor: t3d.method === 'stereo_2pov' ? 'rgba(16,185,129,0.55)' : 'rgba(6,182,212,0.45)',
+              color: t3d.method === 'stereo_2pov' ? 'var(--accent-mint)' : 'var(--accent-cyan)',
+            }}
+          >
+            3D {(t3d.target_type ?? 'face').toUpperCase()}: [{t3d.pos[0].toFixed(2)}, {t3d.pos[1].toFixed(2)},{' '}
+            {t3d.pos[2].toFixed(2)}m]
+            {t3d.depth_m != null ? ` • ${t3d.depth_m.toFixed(2)}m` : ''}
+            {t3d.method ? ` • ${t3d.method.toUpperCase()}` : ''}
+            {t3d.parallax_deg ? ` (${t3d.parallax_deg.toFixed(1)}°)` : ''}
+          </div>
+        </div>
+      )}
+
       <div className="twin-overlay-bottom">
         <div className="twin-badge">
           PAN {snapshot ? `${snapshot.pan_deg >= 0 ? '+' : ''}${snapshot.pan_deg.toFixed(1)}°` : '—'} &bull; TILT{' '}
           {snapshot ? `${snapshot.tilt_deg >= 0 ? '+' : ''}${snapshot.tilt_deg.toFixed(1)}°` : '—'}
         </div>
         {loadedPct < 100 && !loadErr && <div className="twin-badge">Loading URDF meshes {loadedPct}%...</div>}
-        {loadErr && <div className="twin-badge" style={{ color: '#ef4444' }}>{loadErr}</div>}
+        {loadErr && (
+          <div className="twin-badge" style={{ color: '#ef4444' }}>
+            {loadErr}
+          </div>
+        )}
       </div>
     </div>
   );

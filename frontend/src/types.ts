@@ -30,10 +30,27 @@ export interface VisionTelemetry {
   offset_y: number;
   size: number;
   conf: number;
+  flipped_180?: boolean;
+  pinhole_depth_m?: number | null;
+  world_pos_3d?: [number, number, number] | null;
   fps: number;
   inference_ms: number;
   source: string;
   detections: VisionDetection[];
+}
+
+export interface Target3D {
+  pos: [number, number, number];
+  depth_m?: number | null;
+  target_type?: string;
+  conf?: number;
+  method?: string;
+  baseline_m?: number;
+  parallax_deg?: number;
+  gap_m?: number;
+  pov1_cam?: [number, number, number];
+  pov2_cam?: [number, number, number];
+  timestamp?: number;
 }
 
 export interface AutonomousStatus {
@@ -56,6 +73,8 @@ export interface RobotSnapshot {
   torque: boolean;
   busy: boolean;
   activity: string;
+  rear_mode?: boolean;
+  facing_rear?: boolean;
   pan_deg: number;
   tilt_deg: number;
   joints: JointState[];
@@ -69,6 +88,7 @@ export interface RobotSnapshot {
     quat: [number, number, number, number];
     approach: [number, number, number];
   } | null;
+  target_3d?: Target3D | null;
   health: {
     max_temp_c: number;
     min_volt: number;

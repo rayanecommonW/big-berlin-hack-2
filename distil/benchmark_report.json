@@ -1,0 +1,35 @@
+{
+  "generated_at": "2026-11-28T16:11:40Z",
+  "run_id": "bench-1795882266",
+  "dataset_id": "40b1de19-df14-4f80-a399-0c9fa227433b",
+  "teacher": {
+    "model": "zai.glm-5.3-low-thinking",
+    "judge_score": 0.9167,
+    "ref_free_score": 0.9583,
+    "rouge": 0.9846
+  },
+  "models": [
+    {
+      "variant": "base_model",
+      "name": "Qwen3.5-0.8B-base",
+      "n_rows": 120,
+      "exact_pct": 11.7,
+      "action_pct": 32.5,
+      "json_pct": 97.5,
+      "safety_pct": 83.3,
+      "p50_ms": 270.0,
+      "p95_ms": 345.4,
+      "avg_tps": 105.9
+    },
+    {
+      "variant": "teacher_cloud",
+      "name": "zai.glm-5.3-low-thinking",
+      "n_rows": 120,
+      "exact_pct": 91.7,
+      "action_pct": 95.8,
+      "json_pct": 100.0,
+      "safety_pct": 95.8,
+      "p50_ms": 850.0
+    }
+  ]
+}

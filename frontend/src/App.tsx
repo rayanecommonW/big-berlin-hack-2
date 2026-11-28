@@ -5,12 +5,14 @@ import {
   Cpu,
   Crosshair,
   Database,
+  Eye,
   Hand,
   Home,
   OctagonAlert,
   Play,
   Power,
   Radar,
+  Scan,
   Send,
   Shield,
   Sliders,
@@ -45,6 +47,7 @@ export function App() {
   const [cmdInput, setCmdInput] = useState('');
   const [manualPan, setManualPan] = useState(0);
   const [manualTilt, setManualTilt] = useState(0);
+  const [rearMode, setRearMode] = useState(true);
   const [throwStyle, setThrowStyle] = useState<'flat' | 'normal' | 'high' | 'fake'>('normal');
   const [camKey, setCamKey] = useState(1);
 
@@ -117,9 +120,21 @@ export function App() {
 
   const auto = snapshot?.autonomous;
   const vis = snapshot?.vision;
+  const t3d = snapshot?.target_3d;
 
-  const launchMission = async (mission: 'throw_person' | 'throw_bin' | 'track_only', userCmd = '', assumeHolding = true) => {
-    await postJson('/api/mission/start', { mission, user_cmd: userCmd, assume_holding: assumeHolding });
+  const launchMission = async (
+    mission: 'throw_person' | 'throw_bin' | 'track_only',
+    userCmd = '',
+    assumeHolding = true,
+    grabFirst = false,
+  ) => {
+    await postJson('/api/mission/start', {
+      mission,
+      user_cmd: userCmd,
+      assume_holding: assumeHolding,
+      rear_mode: rearMode,
+      grab_first: grabFirst,
+    });
   };
 
   const sendCustomCommand = async (e: React.FormEvent) => {
@@ -131,11 +146,17 @@ export function App() {
       mission: 'throw_person',
       user_cmd: text,
       assume_holding: true,
+      rear_mode: rearMode,
     });
   };
 
   const switchVariant = async (variant: 'distil_tuned' | 'base_model') => {
     await postJson('/api/slm/variant', { variant });
+  };
+
+  const switchViewDirection = async (rear: boolean) => {
+    setRearMode(rear);
+    await postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt, rear });
   };
 
   return (
@@ -204,35 +225,77 @@ export function App() {
                   </span>
                 </div>
                 <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {/* Target Direction Switcher: Behind Table (-Y) vs Across Table (+Y) */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Target Zone:</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        className={`btn ${rearMode ? 'btn-primary' : ''}`}
+                        style={{ padding: '4px 8px', fontSize: 11 }}
+                        onClick={() => void switchViewDirection(true)}
+                      >
+                        Behind Table (-Y)
+                      </button>
+                      <button
+                        className={`btn ${!rearMode ? 'btn-cyan' : ''}`}
+                        style={{ padding: '4px 8px', fontSize: 11 }}
+                        onClick={() => void switchViewDirection(false)}
+                      >
+                        Front (+Y)
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="btn-grid-2">
                     <button
                       className="btn btn-coral"
-                      onClick={() => void launchMission('throw_person', '', true)}
+                      onClick={() => void launchMission('throw_person', '', true, false)}
                     >
                       <Play size={13} /> Find Face &amp; Throw
                     </button>
                     <button
                       className="btn btn-primary"
-                      onClick={() => void launchMission('throw_bin', '', true)}
+                      onClick={() => void launchMission('throw_person', '', false, true)}
                     >
-                      <Crosshair size={13} /> Aim &amp; Throw Bin
+                      <Hand size={13} /> Grab Paper &amp; Throw
                     </button>
                     <button
                       className="btn btn-cyan"
-                      onClick={() => void launchMission('track_only', '', true)}
+                      onClick={() => void launchMission('track_only', '', true, false)}
                     >
-                      <Radar size={13} /> Track Face Only
+                      <Radar size={13} /> Track &amp; Project 3D
                     </button>
                     <button
                       className="btn"
-                      onClick={() => void launchMission('throw_person', 'fake throw at me', false)}
+                      onClick={() => void launchMission('throw_bin', '', true, false)}
                     >
-                      <Activity size={13} /> Fake Throw Demo
+                      <Crosshair size={13} /> Aim &amp; Throw Bin
+                    </button>
+                  </div>
+
+                  <div className="btn-grid-2">
+                    <button
+                      className="btn"
+                      onClick={() => void postJson('/api/arm/triangulate')}
+                      title="Shift wrist camera between 2 viewpoints to triangulate 3D face depth"
+                    >
+                      <Eye size={13} color="var(--accent-cyan)" /> 2-POV Stereo Depth
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => void postJson('/api/arm/grab_paper')}
+                      title="Scan desk for paper, grasp it, and return to rear view"
+                    >
+                      <Scan size={13} color="var(--accent-mint)" /> Grab Table Paper
                     </button>
                   </div>
 
                   {auto?.running && (
-                    <button className="btn" style={{ borderColor: 'var(--accent-danger)', color: 'var(--accent-danger)' }} onClick={() => void postJson('/api/mission/stop')}>
+                    <button
+                      className="btn"
+                      style={{ borderColor: 'var(--accent-danger)', color: 'var(--accent-danger)' }}
+                      onClick={() => void postJson('/api/mission/stop')}
+                    >
                       <Square size={12} /> Halt Active Mission
                     </button>
                   )}
@@ -242,7 +305,7 @@ export function App() {
                       className="text-input"
                       value={cmdInput}
                       onChange={(e) => setCmdInput(e.target.value)}
-                      placeholder="NL override: 'throw to bin', 'fake throw', 'look left'..."
+                      placeholder="NL override: 'fake throw', 'throw to bin', 'look left'..."
                     />
                     <button className="btn btn-cyan" type="submit" title="Send command to local Distil Labs SLM">
                       <Send size={13} />
@@ -282,8 +345,11 @@ export function App() {
                 </div>
                 <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div className="btn-grid-3">
-                    <button className="btn" onClick={() => void postJson('/api/arm/scan_pose', { pan_deg: 0, tilt_deg: 0 })}>
-                      <Radar size={12} /> Scan Pose
+                    <button
+                      className="btn"
+                      onClick={() => void postJson('/api/arm/scan_pose', { pan_deg: 0, tilt_deg: 0, rear: rearMode })}
+                    >
+                      <Radar size={12} /> {rearMode ? 'Rear Scan' : 'Front Scan'}
                     </button>
                     <button className="btn" onClick={() => void postJson('/api/arm/home')}>
                       <Home size={12} /> Home
@@ -317,7 +383,9 @@ export function App() {
                         value={manualPan}
                         style={{ width: '100%' }}
                         onChange={(e) => setManualPan(Number(e.target.value))}
-                        onMouseUp={() => void postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt })}
+                        onMouseUp={() =>
+                          void postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt, rear: rearMode })
+                        }
                       />
                     </label>
                     <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
@@ -329,7 +397,9 @@ export function App() {
                         value={manualTilt}
                         style={{ width: '100%' }}
                         onChange={(e) => setManualTilt(Number(e.target.value))}
-                        onMouseUp={() => void postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt })}
+                        onMouseUp={() =>
+                          void postJson('/api/arm/scan_pose', { pan_deg: manualPan, tilt_deg: manualTilt, rear: rearMode })
+                        }
                       />
                     </label>
                   </div>
@@ -353,10 +423,11 @@ export function App() {
                           pan_deg: manualPan,
                           style: throwStyle,
                           dry: throwStyle === 'fake',
+                          behind: rearMode,
                         })
                       }
                     >
-                      Throw Now
+                      Throw {rearMode ? 'Rear' : 'Front'}
                     </button>
                   </div>
                 </div>
@@ -398,11 +469,11 @@ export function App() {
               </section>
             </div>
 
-            {/* CENTER COLUMN: 3D Digital Twin */}
+            {/* CENTER COLUMN: 3D Digital Twin with Live 3D Face + Stereo Rays + Ballistic Arc */}
             <section className="card">
               <div className="card-head">
                 <div className="card-title">
-                  <Activity size={14} color="var(--accent-mint)" /> 3D Kinematic Simulation &amp; Live Hardware Twin
+                  <Activity size={14} color="var(--accent-mint)" /> 3D Kinematic Twin &amp; Multi-POV Target Space
                 </div>
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)' }}>
                   ACTIVITY: {(snapshot?.activity ?? 'idle').toUpperCase()}
@@ -420,13 +491,20 @@ export function App() {
                   <div className="card-title">
                     <Camera size={14} color="var(--accent-cyan)" /> Gripper Vision (Offline YuNet)
                   </div>
-                  <button
-                    className="btn"
-                    style={{ padding: '3px 8px', fontSize: 10 }}
-                    onClick={() => setCamKey((k) => k + 1)}
-                  >
-                    Reload Feed
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {vis?.flipped_180 && (
+                      <span className="pill cyan" style={{ padding: '2px 7px', fontSize: 10 }}>
+                        180° UPRIGHT
+                      </span>
+                    )}
+                    <button
+                      className="btn"
+                      style={{ padding: '3px 8px', fontSize: 10 }}
+                      onClick={() => setCamKey((k) => k + 1)}
+                    >
+                      Reload
+                    </button>
+                  </div>
                 </div>
                 <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div className="camera-frame-box">
@@ -434,7 +512,11 @@ export function App() {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
                     <span style={{ color: vis?.visible ? 'var(--accent-mint)' : 'var(--text-muted)' }}>
-                      {vis?.visible ? `TARGET: ${vis.target_type.toUpperCase()} (${(vis.conf * 100).toFixed(0)}%)` : 'NO TARGET IN VIEW'}
+                      {vis?.visible
+                        ? `${vis.target_type.toUpperCase()} (${(vis.conf * 100).toFixed(0)}%) ${
+                            t3d?.depth_m ? `• ${t3d.depth_m.toFixed(2)}m` : vis.pinhole_depth_m ? `• ~${vis.pinhole_depth_m.toFixed(2)}m` : ''
+                          }`
+                        : 'NO TARGET IN VIEW'}
                     </span>
                     <span style={{ color: 'var(--text-secondary)' }}>
                       LOCK {auto?.locked_frames ?? 0}/3 &bull; {vis?.fps ?? 0} FPS
@@ -485,7 +567,10 @@ export function App() {
                         System Events
                       </div>
                       {events.slice(0, 4).map((ev) => (
-                        <div key={ev.id} style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--text-muted)', padding: '2px 0' }}>
+                        <div
+                          key={ev.id}
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--text-muted)', padding: '2px 0' }}
+                        >
                           [{ev.kind}] {ev.text || JSON.stringify(ev).slice(0, 90)}
                         </div>
                       ))}

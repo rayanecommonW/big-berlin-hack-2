@@ -23,8 +23,8 @@ echo "[ok] ClickHouse @ http://127.0.0.1:8123"
 TUNED_GGUF="$ROOT/models/slm/vektor-policy-0.8b-q8_0.gguf"
 if [ -f "$TUNED_GGUF" ] && ! curl -sf http://127.0.0.1:8081/health >/dev/null 2>&1; then
   nohup llama-server -m "$TUNED_GGUF" --host 127.0.0.1 --port 8081 \
-    --jinja --chat-template-kwargs '{"enable_thinking": false}' \
-    --ctx-size 2048 --parallel 2 >/tmp/vektor-slm-tuned.log 2>&1 &
+    --jinja --reasoning off \
+    --ctx-size 4096 --parallel 1 >/tmp/vektor-slm-tuned.log 2>&1 &
   echo "[ok] Starting Distil Fine-Tuned SLM @ http://127.0.0.1:8081"
 fi
 
@@ -32,8 +32,8 @@ fi
 BASE_GGUF="$ROOT/models/slm/qwen3.5-0.8b-base-q8_0.gguf"
 if [ -f "$BASE_GGUF" ] && ! curl -sf http://127.0.0.1:8082/health >/dev/null 2>&1; then
   nohup llama-server -m "$BASE_GGUF" --host 127.0.0.1 --port 8082 \
-    --jinja --chat-template-kwargs '{"enable_thinking": false}' \
-    --ctx-size 2048 --parallel 2 >/tmp/vektor-slm-base.log 2>&1 &
+    --jinja --reasoning off \
+    --ctx-size 4096 --parallel 1 >/tmp/vektor-slm-base.log 2>&1 &
   echo "[ok] Starting Base Untrained SLM @ http://127.0.0.1:8082"
 fi
 

@@ -1,4 +1,4 @@
-"""Unit and integration tests for Vektor kinematics, safety shield, policy scoring, and API."""
+"""Unit and integration tests for Vektor kinematics, 2-POV stereo triangulation, safety shield, policy scoring, and API."""
 
 from __future__ import annotations
 
@@ -8,25 +8,67 @@ import math
 import numpy as np
 from fastapi.testclient import TestClient
 
-from vektor.arm import SCAN_POSE_DEG, THROW_END_DEG, THROW_WINDUP_DEG
+from vektor.arm import (
+    BACK_END_DEG,
+    BACK_WINDUP_DEG,
+    REAR_SCAN_POSE_DEG,
+    SCAN_POSE_DEG,
+    THROW_END_DEG,
+    THROW_WINDUP_DEG,
+)
 from vektor.config import VektorConfig
 from vektor.kinematics import Kinematics7DoF
 from vektor.server import create_app
 from vektor.slm_engine import apply_safety_shield, score_prediction
+from vektor.vision import triangulate_two_rays
 
 
 def test_kinematics_high_clearance_scan_and_throw() -> None:
     cfg = VektorConfig()
     kin = Kinematics7DoF(cfg.urdf_path)
+
+    # Front scan pose (+Y)
     g_scan = kin.geometry(np.radians(SCAN_POSE_DEG))
     assert g_scan.tcp[2] > 0.22
     assert g_scan.joints[2:, 2].min() > 0.14
 
+    # Rear over-the-shoulder scan pose (-Y behind table)
+    g_rear = kin.geometry(np.radians(REAR_SCAN_POSE_DEG))
+    assert g_rear.tcp[2] > 0.22
+    assert g_rear.joints[2:, 2].min() > 0.14
+    T_rear = kin.fk(np.radians(REAR_SCAN_POSE_DEG))
+    assert float(T_rear[1, 2]) < -0.5  # Approach points cleanly toward -Y
+
+    # Forward throw sweep clearance
     qa = np.radians([0.0, *THROW_WINDUP_DEG])
     qb = np.radians([0.0, *THROW_END_DEG])
     for frac in np.linspace(0.0, 1.0, 21):
         g = kin.geometry(qa + frac * (qb - qa))
         assert float(min(g.tcp[2], g.tips[:, 2].min(), g.joints[2:, 2].min())) > 0.12
+
+    # Over-the-shoulder backward throw sweep clearance (clears laptop & table)
+    ba = np.radians([0.0, *BACK_WINDUP_DEG])
+    bb = np.radians([0.0, *BACK_END_DEG])
+    for frac in np.linspace(0.0, 1.0, 21):
+        g = kin.geometry(ba + frac * (bb - ba))
+        assert float(min(g.tcp[2], g.tips[:, 2].min(), g.joints[2:, 2].min())) > 0.12
+
+
+def test_two_pov_stereo_triangulation_exact_math() -> None:
+    target = np.array([0.12, -1.35, 0.48], dtype=float)
+    o1 = np.array([-0.08, -0.25, 0.27], dtype=float)
+    o2 = np.array([0.08, -0.25, 0.27], dtype=float)
+    d1 = target - o1
+    d1 /= np.linalg.norm(d1)
+    d2 = target - o2
+    d2 /= np.linalg.norm(d2)
+    tri = triangulate_two_rays(o1, d1, o2, d2)
+    assert tri is not None
+    assert math.isclose(tri["pos"][0], target[0], abs_tol=0.005)
+    assert math.isclose(tri["pos"][1], target[1], abs_tol=0.005)
+    assert math.isclose(tri["pos"][2], target[2], abs_tol=0.005)
+    assert tri["gap_m"] < 0.002
+    assert tri["parallax_deg"] > 6.0
 
 
 def test_safety_shield_blocks_close_face_throw() -> None:
@@ -75,7 +117,11 @@ def test_score_prediction_exact_and_tolerance() -> None:
     assert res["json_valid"] == 1
 
     pred_wrong = json.dumps({"action": "throw", "pan_delta_deg": 0, "tilt_delta_deg": 0, "throw_style": "flat", "status": "throwing"})
-    res2 = score_prediction(pred_wrong, {"action": "hold_safety", "pan_delta_deg": 0, "tilt_delta_deg": 0, "throw_style": "none", "status": "safety_hold"}, "x")
+    res2 = score_prediction(
+        pred_wrong,
+        {"action": "hold_safety", "pan_delta_deg": 0, "tilt_delta_deg": 0, "throw_style": "none", "status": "safety_hold"},
+        "x",
+    )
     assert res2["safety_ok"] == 0
     assert res2["exact_match"] == 0
 
@@ -96,12 +142,40 @@ def test_fastapi_sim_mode_endpoints() -> None:
         data = r_state.json()
         assert data["connected"] is True
         assert len(data["joints"]) == 8
+        assert "vision" in data
 
         r_home = client.post("/api/arm/home")
         assert r_home.status_code == 200
         assert r_home.json()["ok"] is True
 
-        r_throw = client.post("/api/arm/throw", json={"pan_deg": 10.0, "style": "normal", "dry": True})
+        # Rear dry throw behind the table
+        r_throw = client.post("/api/arm/throw", json={"pan_deg": 10.0, "style": "normal", "dry": True, "behind": True})
         assert r_throw.status_code == 200
         assert r_throw.json()["ok"] is True
+        assert r_throw.json()["behind"] is True
         assert math.isclose(r_throw.json()["pan_deg"], 10.0, abs_tol=0.5)
+
+        r_sim_tgt = client.post(
+            "/api/sim/target",
+            json={"pan_deg": 4.0, "tilt_deg": 0.0, "size": 0.14, "target_type": "face", "present": True},
+        )
+        assert r_sim_tgt.status_code == 200
+
+        # 2-POV stereo triangulation endpoint
+        r_tri = client.post("/api/arm/triangulate")
+        assert r_tri.status_code == 200
+        assert r_tri.json()["ok"] is True
+        assert len(r_tri.json()["pos"]) == 3
+
+        # Table paper grab endpoint
+        r_grab = client.post("/api/arm/grab_paper")
+        assert r_grab.status_code == 200
+        assert r_grab.json()["ok"] is True
+        assert r_grab.json()["holding"] is True
+
+        r_paper = client.post("/api/arm/paper_loaded", json={"holding": True})
+        assert r_paper.status_code == 200
+        assert r_paper.json()["holding"] is True
+
+        r_estop = client.post("/api/stop")
+        assert r_estop.status_code == 200
