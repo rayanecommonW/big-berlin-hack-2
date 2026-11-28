@@ -53,6 +53,28 @@ export interface Target3D {
   timestamp?: number;
 }
 
+export interface Paper3D {
+  pos: [number, number, number];
+  conf?: number;
+  state: 'on_table' | 'in_gripper' | 'thrown';
+  found_by_vision?: boolean;
+  timestamp?: number;
+}
+
+export interface PredictedMove {
+  action: string;
+  pan_delta_deg: number;
+  tilt_delta_deg: number;
+  throw_style: string;
+  status: string;
+  latency_ms: number;
+  model_name: string;
+  model_variant: string;
+  next_tcp: [number, number, number];
+  next_aim_end: [number, number, number];
+  timestamp?: number;
+}
+
 export interface AutonomousStatus {
   running: boolean;
   mission: string;
@@ -75,6 +97,8 @@ export interface RobotSnapshot {
   activity: string;
   rear_mode?: boolean;
   facing_rear?: boolean;
+  folded_rest?: boolean;
+  rest_pose_deg?: number[];
   pan_deg: number;
   tilt_deg: number;
   joints: JointState[];
@@ -89,6 +113,8 @@ export interface RobotSnapshot {
     approach: [number, number, number];
   } | null;
   target_3d?: Target3D | null;
+  paper_3d?: Paper3D | null;
+  predicted_move?: PredictedMove | null;
   health: {
     max_temp_c: number;
     min_volt: number;

@@ -39,7 +39,7 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(36, 1, 0.02, 25);
-    // Framed to show the 7-DoF arm on the desk AND targets 0.6–2.2 m behind the table (-Y => +Z in Three.js)
+    // Framed to show the 7-DoF arm + desk paper (+Y) AND 3D faces behind the table (-Y => +Z in Three.js)
     camera.position.set(1.08, 0.72, 1.15);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -86,7 +86,7 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     world.rotation.x = -Math.PI / 2;
     scene.add(world);
 
-    // Subtle tabletop deck slab in front of robot base (+Y side in robot frame)
+    // Tabletop deck slab in front of robot base (+Y side in robot frame)
     const deskMesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.92, 0.58, 0.014),
       new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.8, metalness: 0.18, transparent: true, opacity: 0.72 }),
@@ -102,7 +102,7 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     deskBorder.position.copy(deskMesh.position);
     world.add(deskBorder);
 
-    // Behind-table throw sector arcs (-Y hemisphere in robot coords: angles -PI*0.92 to -PI*0.08)
+    // Behind-table throw sector arcs (-Y hemisphere in robot coords)
     for (const [radius, opacity] of [
       [0.65, 0.45],
       [1.25, 0.3],
@@ -133,7 +133,64 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     world.add(planLine);
     planLineRef.current = planLine;
 
-    // ---------- 3D Detected Face / Target Avatar + Ballistic Arc + 2-POV Stereo Rays ----------
+    // ---------- 1. Live Wrist Camera Sightline Ray ----------
+    const camSightGeo = new THREE.BufferGeometry();
+    const camSightMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35 });
+    const camSightLine = new THREE.Line(camSightGeo, camSightMat);
+    camSightLine.visible = false;
+    world.add(camSightLine);
+
+    // ---------- 2. Local SLM "Predicted Next Move" Ghost Vector + Target Orb ----------
+    const predVecGeo = new THREE.BufferGeometry();
+    const predVecMat = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.9 });
+    const predVecLine = new THREE.Line(predVecGeo, predVecMat);
+    predVecLine.visible = false;
+    world.add(predVecLine);
+
+    const predOrbMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85 });
+    const predOrb = new THREE.Mesh(new THREE.SphereGeometry(0.022, 16, 16), predOrbMat);
+    predOrb.visible = false;
+    world.add(predOrb);
+
+    const predAimGeo = new THREE.BufferGeometry();
+    const predAimMat = new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.45 });
+    const predAimLine = new THREE.Line(predAimGeo, predAimMat);
+    predAimLine.visible = false;
+    world.add(predAimLine);
+
+    // ---------- 3. 3D Crumpled Paper Ball (On Desk -> In Gripper Jaws -> Ballistic Flight!) ----------
+    const paperGroup = new THREE.Group();
+    paperGroup.visible = false;
+    world.add(paperGroup);
+
+    const paperMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.028, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.18,
+        roughness: 0.72,
+        metalness: 0.05,
+        flatShading: true,
+      }),
+    );
+    paperMesh.castShadow = true;
+    paperGroup.add(paperMesh);
+
+    const paperCrease = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.029, 0)),
+      new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.5 }),
+    );
+    paperGroup.add(paperCrease);
+
+    const paperRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.042, 0.054, 32),
+      new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide, transparent: true, opacity: 0.75 }),
+    );
+    paperRing.visible = false;
+    world.add(paperRing);
+
+    // ---------- 4. 3D Detected Face / Target Avatar + Ballistic Arc + 2-POV Stereo Rays ----------
     const targetGroup = new THREE.Group();
     targetGroup.visible = false;
     world.add(targetGroup);
@@ -151,7 +208,6 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     headMesh.castShadow = true;
     targetGroup.add(headMesh);
 
-    // Subtle visor band & eyes facing the arm (+Y in robot frame when behind table)
     const visorMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.9 });
     const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.013, 12, 12), visorMat);
     leftEye.position.set(-0.028, 0.076, 0.016);
@@ -168,7 +224,6 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     const haloRing = new THREE.Mesh(new THREE.RingGeometry(0.115, 0.132, 48), haloMat);
     targetGroup.add(haloRing);
 
-    // Vertical drop-line & ground bullseye ring in robot XY plane
     const dropGeo = new THREE.BufferGeometry();
     const dropMat = new THREE.LineBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.55 });
     const dropLine = new THREE.Line(dropGeo, dropMat);
@@ -182,14 +237,12 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     floorMarker.visible = false;
     world.add(floorMarker);
 
-    // Projected parabolic ballistic throw arc from gripper TCP to 3D face
     const ballisticGeo = new THREE.BufferGeometry();
     const ballisticMat = new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.85 });
     const ballisticLine = new THREE.Line(ballisticGeo, ballisticMat);
     ballisticLine.visible = false;
     world.add(ballisticLine);
 
-    // 2-POV stereo triangulation markers & intersecting camera rays
     const povMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
     const pov1Dot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 14, 14), povMat);
     const pov2Dot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 14, 14), povMat);
@@ -269,6 +322,8 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     renderer.setAnimationLoop((nowMs) => {
       const snap = snapshotRef.current;
       const robot = robotRef.current;
+      const nowSec = Date.now() / 1000;
+
       if (snap && robot) {
         for (const j of snap.joints) {
           if (j.name === GRIPPER_JOINT) continue;
@@ -290,12 +345,79 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
             if (pts.length > 90) pts.shift();
             trailLineRef.current?.geometry.setFromPoints(pts);
           }
+          // Live wrist camera sightline vector
+          if (snap.ee.approach) {
+            const a = new THREE.Vector3(snap.ee.approach[0], snap.ee.approach[1], snap.ee.approach[2]).normalize();
+            camSightGeo.setFromPoints([v, v.clone().addScaledVector(a, 1.35)]);
+            camSightLine.visible = true;
+          }
         }
+      }
+
+      // Update 3D Crumpled Paper Ball (on tabletop -> inside gripper -> thrown flight!)
+      const p3d = snap?.paper_3d;
+      const holdingPaper = Boolean(snap?.gripper.holding);
+      if (holdingPaper && snap?.ee?.pos) {
+        paperGroup.visible = true;
+        paperGroup.position.set(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
+        paperGroup.rotation.set(nowMs * 0.001, nowMs * 0.0015, 0);
+        paperRing.visible = false;
+      } else if (p3d?.pos && (!p3d.timestamp || nowSec - p3d.timestamp < 30)) {
+        if (p3d.state === 'thrown' && p3d.timestamp && nowSec - p3d.timestamp < 1.3 && snap?.ee?.pos) {
+          const frac = Math.min(1, (nowSec - p3d.timestamp) / 1.1);
+          const p0 = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
+          const dest = hasSmoothTarget
+            ? smoothTargetPos.clone()
+            : new THREE.Vector3(0, -1.3, 0.35);
+          const mid = p0.clone().lerp(dest, 0.5);
+          mid.z = Math.max(p0.z, dest.z) + 0.45;
+          const curve = new THREE.QuadraticBezierCurve3(p0, mid, dest);
+          paperGroup.position.copy(curve.getPoint(frac));
+          paperGroup.rotation.set(nowMs * 0.01, nowMs * 0.015, 0);
+          paperGroup.visible = true;
+          paperRing.visible = false;
+        } else if (p3d.state === 'on_table') {
+          paperGroup.visible = true;
+          paperGroup.position.set(p3d.pos[0], p3d.pos[1], Math.max(0.026, p3d.pos[2]));
+          paperRing.visible = true;
+          paperRing.position.set(p3d.pos[0], p3d.pos[1], 0.006);
+          const ringScale = 1 + 0.1 * Math.sin(nowMs * 0.006);
+          paperRing.scale.set(ringScale, ringScale, 1);
+        } else {
+          paperGroup.visible = false;
+          paperRing.visible = false;
+        }
+      } else {
+        paperGroup.visible = false;
+        paperRing.visible = false;
+      }
+
+      // Update Local SLM "Predicted Next Move" Ghost Vector + Aim Ray
+      const pm = snap?.predicted_move;
+      const pmFresh = Boolean(pm?.next_tcp && (!pm.timestamp || nowSec - pm.timestamp < 6.0));
+      if (pmFresh && pm && snap?.ee?.pos) {
+        const curTcp = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
+        const nxtTcp = new THREE.Vector3(pm.next_tcp[0], pm.next_tcp[1], pm.next_tcp[2]);
+        const nxtAim = new THREE.Vector3(pm.next_aim_end[0], pm.next_aim_end[1], pm.next_aim_end[2]);
+        const col = pm.action === 'throw' ? 0xf97316 : pm.action === 'hold_safety' ? 0xef4444 : 0x34d399;
+        predVecMat.color.setHex(col);
+        predOrbMat.color.setHex(col);
+        predAimMat.color.setHex(col);
+        predVecGeo.setFromPoints([curTcp, nxtTcp]);
+        predVecLine.visible = true;
+        predOrb.position.copy(nxtTcp);
+        predOrb.visible = true;
+        predAimGeo.setFromPoints([nxtTcp, nxtAim]);
+        predAimLine.visible = true;
+      } else {
+        predVecLine.visible = false;
+        predOrb.visible = false;
+        predAimLine.visible = false;
       }
 
       // Update 3D detected face / target avatar, parabolic throw arc, and 2-POV stereo rays
       const t3d = snap?.target_3d;
-      const fresh = Boolean(t3d?.pos && (!t3d.timestamp || Date.now() / 1000 - t3d.timestamp < 20));
+      const fresh = Boolean(t3d?.pos && (!t3d.timestamp || nowSec - t3d.timestamp < 20));
       if (fresh && t3d?.pos) {
         const rawTarget = new THREE.Vector3(t3d.pos[0], t3d.pos[1], Math.max(0.12, t3d.pos[2]));
         if (!hasSmoothTarget) {
@@ -307,11 +429,9 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
 
         targetGroup.visible = true;
         targetGroup.position.copy(smoothTargetPos);
-        // Orient face eyes toward the robot base (0, 0, z)
         const yawToBase = Math.atan2(-smoothTargetPos.x, -smoothTargetPos.y);
         targetGroup.rotation.set(0, 0, -yawToBase);
 
-        // Pulse halo ring gently and color-code by method/type
         const pulse = 1 + 0.08 * Math.sin(nowMs * 0.005);
         haloRing.scale.set(pulse, pulse, 1);
         haloRing.rotation.x = Math.PI * 0.5;
@@ -322,7 +442,6 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
         headMat.emissive.setHex(colHex);
         haloMat.color.setHex(colHex);
 
-        // Vertical drop line & ground bullseye
         dropLine.visible = true;
         dropGeo.setFromPoints([
           new THREE.Vector3(smoothTargetPos.x, smoothTargetPos.y, 0.006),
@@ -331,7 +450,6 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
         floorMarker.visible = true;
         floorMarker.position.set(smoothTargetPos.x, smoothTargetPos.y, 0.006);
 
-        // Parabolic throw trajectory arc from gripper TCP to 3D face
         if (snap?.ee?.pos) {
           const p0 = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
           const p2 = smoothTargetPos.clone();
@@ -344,7 +462,6 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
           ballisticLine.visible = false;
         }
 
-        // 2-POV stereo camera origins & intersecting rays
         if (t3d.pov1_cam && t3d.pov2_cam) {
           const c1 = new THREE.Vector3(t3d.pov1_cam[0], t3d.pov1_cam[1], t3d.pov1_cam[2]);
           const c2 = new THREE.Vector3(t3d.pov2_cam[0], t3d.pov2_cam[1], t3d.pov2_cam[2]);
@@ -396,13 +513,15 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
   }, [planPath]);
 
   const t3d = snapshot?.target_3d;
+  const p3d = snapshot?.paper_3d;
+  const pm = snapshot?.predicted_move;
 
   return (
     <div className="twin-wrap" ref={hostRef}>
       <div className="twin-overlay-top">
         <div className="twin-badge">
           7-DoF TWIN &bull; {snapshot?.mode === 'real' ? 'HARDWARE SYNC' : 'SIMULATION'} &bull;{' '}
-          {snapshot?.facing_rear ? 'REAR (-Y)' : 'FRONT (+Y)'}
+          {snapshot?.folded_rest ? 'REST PARKED' : snapshot?.facing_rear ? 'REAR (-Y)' : 'FRONT (+Y)'}
         </div>
         <div className="twin-badge">
           TCP:{' '}
@@ -412,21 +531,41 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
         </div>
       </div>
 
-      {t3d?.pos && (
-        <div className="twin-overlay-top" style={{ top: 42 }}>
-          <div
-            className="twin-badge"
-            style={{
-              borderColor: t3d.method === 'stereo_2pov' ? 'rgba(16,185,129,0.55)' : 'rgba(6,182,212,0.45)',
-              color: t3d.method === 'stereo_2pov' ? 'var(--accent-mint)' : 'var(--accent-cyan)',
-            }}
-          >
-            3D {(t3d.target_type ?? 'face').toUpperCase()}: [{t3d.pos[0].toFixed(2)}, {t3d.pos[1].toFixed(2)},{' '}
-            {t3d.pos[2].toFixed(2)}m]
-            {t3d.depth_m != null ? ` • ${t3d.depth_m.toFixed(2)}m` : ''}
-            {t3d.method ? ` • ${t3d.method.toUpperCase()}` : ''}
-            {t3d.parallax_deg ? ` (${t3d.parallax_deg.toFixed(1)}°)` : ''}
-          </div>
+      {(t3d?.pos || p3d?.pos || pm) && (
+        <div className="twin-overlay-top" style={{ top: 42, flexWrap: 'wrap', gap: 6 }}>
+          {t3d?.pos && (
+            <div
+              className="twin-badge"
+              style={{
+                borderColor: t3d.method === 'stereo_2pov' ? 'rgba(16,185,129,0.55)' : 'rgba(6,182,212,0.45)',
+                color: t3d.method === 'stereo_2pov' ? 'var(--accent-mint)' : 'var(--accent-cyan)',
+              }}
+            >
+              3D {(t3d.target_type ?? 'face').toUpperCase()}: [{t3d.pos[0].toFixed(2)}, {t3d.pos[1].toFixed(2)},{' '}
+              {t3d.pos[2].toFixed(2)}m]
+              {t3d.depth_m != null ? ` • ${t3d.depth_m.toFixed(2)}m` : ''}
+              {t3d.method ? ` • ${t3d.method.toUpperCase()}` : ''}
+            </div>
+          )}
+          {p3d?.pos && (
+            <div
+              className="twin-badge"
+              style={{ borderColor: 'rgba(248,250,252,0.35)', color: '#f8fafc' }}
+            >
+              3D PAPER: {p3d.state.toUpperCase().replace('_', ' ')} [{(p3d.pos[0] * 100).toFixed(0)},{' '}
+              {(p3d.pos[1] * 100).toFixed(0)}cm]
+            </div>
+          )}
+          {pm && (
+            <div
+              className="twin-badge"
+              style={{ borderColor: 'rgba(16,185,129,0.5)', color: 'var(--accent-mint)' }}
+            >
+              SLM NEXT: {pm.action.toUpperCase()} ({pm.pan_delta_deg >= 0 ? '+' : ''}
+              {pm.pan_delta_deg}°, {pm.tilt_delta_deg >= 0 ? '+' : ''}
+              {pm.tilt_delta_deg}°) &bull; {pm.latency_ms}ms
+            </div>
+          )}
         </div>
       )}
 

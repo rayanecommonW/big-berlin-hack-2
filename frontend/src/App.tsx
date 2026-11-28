@@ -352,10 +352,33 @@ export function App() {
                       <Radar size={12} /> {rearMode ? 'Rear Scan' : 'Front Scan'}
                     </button>
                     <button className="btn" onClick={() => void postJson('/api/arm/home')}>
-                      <Home size={12} /> Home
+                      <Home size={12} /> Ready Pose
                     </button>
                     <button className="btn" onClick={() => void postJson('/api/arm/pickup_ready')}>
                       <Hand size={12} /> Load Paper
+                    </button>
+                  </div>
+                  <div className="btn-grid-3">
+                    <button
+                      className="btn btn-cyan"
+                      onClick={() => void postJson('/api/arm/rest', { release_after: false })}
+                      title="Gently fold arm into saved rest pose (holds softly)"
+                    >
+                      Park Rest
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => void postJson('/api/arm/rest', { release_after: true })}
+                      title="Gently fold arm to rest pose and release servo torque"
+                    >
+                      Park &amp; Relax
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => void postJson('/api/arm/rest/save')}
+                      title="Remember current arm pose as the safe physical rest position"
+                    >
+                      Save Rest
                     </button>
                   </div>
                   <div className="btn-grid-3">

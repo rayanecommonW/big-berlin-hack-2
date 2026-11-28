@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import time
@@ -41,6 +42,10 @@ class ArmStopped(ArmError):
 
 
 # Verified high-clearance 7-DoF poses (degrees: j1..j7)
+# DEFAULT_REST_POSE_DEG matches the arm's compact folded tabletop rest position (min_z=0.089 m).
+DEFAULT_REST_POSE_DEG = [-0.8, -90.5, 89.6, 8.3, 0.0, -34.3, 0.0]
+# UNFOLD_SAFE_DEG lifts cleanly straight up into free air (tcp_z=0.396 m) when unfolding/folding from rest.
+UNFOLD_SAFE_DEG = [0.0, -45.0, 20.0, -10.0, 0.0, -20.0, 0.0]
 # REAR_SCAN_POSE bends cleanly over the base to look BEHIND the table (-Y) at people/lounge (min_z=0.165 m).
 REAR_SCAN_POSE_DEG = [0.0, -35.0, -55.0, -55.0, 0.0, -35.0, 0.0]
 # FRONT_SCAN_POSE looks forward across the table (+Y) clearing laptops (min_z=0.18 m).
@@ -77,6 +82,7 @@ class VektorArm:
         self._lock = asyncio.Lock()
         self._stop_evt = asyncio.Event()
         self._cmd_q: np.ndarray | None = None
+        self._seen_connect_gen: int = -1
         self._bias = np.zeros(len(ARM_IDS), dtype=float)
         self.holding: bool = False
         self.paper_override: bool = False
@@ -84,9 +90,42 @@ class VektorArm:
         self.activity: str = "idle"
         self.pan_deg: float = 0.0
         self.tilt_deg: float = 0.0
+        self.rest_pose_deg: list[float] = self._load_rest_pose()
         self.last_throw: dict | None = None
         self.last_stereo: dict | None = None
+        self.last_paper_3d: dict | None = None
+        self.predicted_move: dict | None = None
         self.on_plan: Callable[[list[list[float]]], None] | None = None
+
+    def _load_rest_pose(self) -> list[float]:
+        try:
+            if self.cfg.rest_pose_path.exists():
+                data = json.loads(self.cfg.rest_pose_path.read_text(encoding="utf-8"))
+                arr = data.get("q_deg") if isinstance(data, dict) else None
+                if isinstance(arr, list) and len(arr) == len(ARM_IDS):
+                    return [round(float(v), 1) for v in arr]
+        except Exception as exc:
+            log.warning("Could not load saved rest pose (%s); using default", exc)
+        return list(DEFAULT_REST_POSE_DEG)
+
+    def save_current_as_rest(self) -> dict:
+        if not self.connected:
+            raise ArmError("Arm not connected")
+        q_deg = [round(math.degrees(float(v)), 1) for v in self.q()]
+        self.rest_pose_deg = q_deg
+        self.cfg.rest_pose_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.rest_pose_path.write_text(
+            json.dumps({"q_deg": q_deg, "saved_at": time.time()}, indent=2),
+            encoding="utf-8",
+        )
+        log.info("Saved new physical rest pose: %s", q_deg)
+        return {"ok": True, "rest_pose_deg": q_deg}
+
+    def is_folded_rest(self) -> bool:
+        if not self.connected:
+            return False
+        qd = np.degrees(self.q())
+        return bool(qd[1] < -68.0 and qd[2] > 48.0)
 
     @property
     def connected(self) -> bool:
@@ -157,20 +196,31 @@ class VektorArm:
     async def enable(self) -> None:
         if not self.connected:
             raise ArmError("Arm hardware not connected")
-        if self.torque_on and self.bus.readings[GRIPPER_ID].torque:
+        reconnected = self.bus.connect_generation != self._seen_connect_gen
+        if not reconnected and self.torque_on and self.bus.readings[GRIPPER_ID].torque:
             return
+        # Safe wake / reconnect protocol: NEVER snap to stale goal ticks!
+        # 1) Clear cached command pose & bias so next motion interpolates from TRUE live encoders.
+        self._cmd_q = None
         self._bias[:] = 0.0
+        # 2) Set gentle speed & acceleration BEFORE writing goals or enabling torque.
+        await self.bus.write_speed({**{sid: 550 for sid in ARM_IDS}, GRIPPER_ID: 900})
+        await self.bus.write_acc({**{sid: 24 for sid in ARM_IDS}, GRIPPER_ID: 20})
+        # 3) Lock goal register to each servo's exact live encoder tick (unclamped so folded rest never jerks).
         hold = {sid: self.bus.readings[sid].tick for sid in ALL_IDS}
-        await self.bus.write_goals(hold)
-        await self.bus.write_speed({**{sid: 0 for sid in ARM_IDS}, GRIPPER_ID: self.cfg.gripper_speed})
-        await self.bus.write_acc({**{sid: self.cfg.servo_acc for sid in ARM_IDS}, GRIPPER_ID: 0})
+        await self.bus.write_goals(hold, clamp_to_cal=False)
         await self.bus.write_torque_limit(
             {**{sid: self.cfg.arm_torque_limit for sid in ARM_IDS}, GRIPPER_ID: self.cfg.gripper_torque_limit}
         )
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.06)
         await self.bus.set_torque(ALL_IDS, True)
+        await asyncio.sleep(0.10)
+        # 4) Restore standard smooth trajectory registers once safely holding live position.
+        await self.bus.write_speed({**{sid: 0 for sid in ARM_IDS}, GRIPPER_ID: self.cfg.gripper_speed})
+        await self.bus.write_acc({**{sid: self.cfg.servo_acc for sid in ARM_IDS}, GRIPPER_ID: 0})
+        self._seen_connect_gen = self.bus.connect_generation
         self._cmd_q = self.q()
-        await asyncio.sleep(0.08)
+        await asyncio.sleep(0.05)
 
     async def release(self) -> None:
         self._stop_evt.set()
@@ -196,7 +246,19 @@ class VektorArm:
         speed: float = 0.72,
         label: str = "moving",
         check_clearance: bool = True,
+        auto_unfold: bool = True,
     ) -> dict:
+        # If currently sitting in folded tabletop rest pose, gently unfold straight up into safe free air first!
+        if auto_unfold and self.connected and self.is_folded_rest() and label not in ("folding_rest", "unfolding_safe"):
+            await self.move_joints(
+                np.radians(UNFOLD_SAFE_DEG),
+                speed=0.38,
+                label="unfolding_safe",
+                check_clearance=False,
+                auto_unfold=False,
+            )
+            await asyncio.sleep(0.12)
+
         async with self._lock:
             if not self.connected:
                 raise ArmError("Arm not connected")
@@ -204,7 +266,11 @@ class VektorArm:
             self.activity = label
             await self.enable()
             try:
-                q0 = self._cmd_q.copy() if (self._cmd_q is not None and np.max(np.abs(self._cmd_q - self.q())) < 0.18) else self.q()
+                q0 = (
+                    self._cmd_q.copy()
+                    if (self._cmd_q is not None and np.max(np.abs(self._cmd_q - self.q())) < 0.14)
+                    else self.q()
+                )
                 q1 = self.kin.clamp(np.asarray(q_target_rad, dtype=float), margin=self.cfg.limit_margin_rad)
                 speed = max(0.15, min(1.8, float(speed)))
                 traj = Trajectory.between(
@@ -330,6 +396,76 @@ class VektorArm:
     async def go_home(self, speed: float = 0.65) -> dict:
         return await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=speed, rear=self.rear_mode)
 
+    async def go_rest(self, release_after: bool = False) -> dict:
+        """Gently fold the arm back into the saved physical rest position (zero sudden snaps)."""
+        if not self.connected:
+            raise ArmError("Arm not connected")
+        if not self.is_folded_rest():
+            await self.move_joints(
+                np.radians(UNFOLD_SAFE_DEG),
+                speed=0.45,
+                label="lifting_to_rest",
+                check_clearance=False,
+                auto_unfold=False,
+            )
+            await asyncio.sleep(0.15)
+        res = await self.move_joints(
+            np.radians(self.rest_pose_deg),
+            speed=0.35,
+            label="folding_rest",
+            check_clearance=False,
+            auto_unfold=False,
+        )
+        if release_after:
+            await asyncio.sleep(0.30)
+            await self.release()
+        return {"ok": True, "rest_pose_deg": self.rest_pose_deg, "released_torque": release_after, **res}
+
+    def predict_next_move_3d(
+        self,
+        *,
+        action: str,
+        pan_delta_deg: float,
+        tilt_delta_deg: float,
+        throw_style: str,
+        status: str,
+        latency_ms: float,
+        model_name: str,
+        model_variant: str,
+    ) -> dict:
+        """Project the local SLM's predicted next robotic action into 3D TCP + aim ray coordinates for the twin."""
+        cur_pan = self.current_pan_deg()
+        cur_tilt = self.current_tilt_deg()
+        use_rear = self.rear_mode
+        if action in ("scan", "track"):
+            next_pan = max(-75.0, min(75.0, cur_pan - float(pan_delta_deg)))
+            next_tilt = max(-30.0, min(30.0, cur_tilt + float(tilt_delta_deg)))
+        else:
+            next_pan = cur_pan
+            next_tilt = cur_tilt
+        base = list(REAR_SCAN_POSE_DEG if use_rear else SCAN_POSE_DEG)
+        base[0] = next_pan
+        base[5] = base[5] + (-next_tilt if use_rear else next_tilt)
+        T_next = self.kin.fk(np.radians(base))
+        next_tcp = T_next[:3, 3]
+        next_approach = T_next[:3, 2]
+        next_aim_end = next_tcp + next_approach * 1.15
+        pred = {
+            "action": action,
+            "pan_delta_deg": int(pan_delta_deg),
+            "tilt_delta_deg": int(tilt_delta_deg),
+            "throw_style": throw_style,
+            "status": status,
+            "latency_ms": round(float(latency_ms), 1),
+            "model_name": model_name,
+            "model_variant": model_variant,
+            "next_tcp": [round(float(v), 3) for v in next_tcp],
+            "next_aim_end": [round(float(v), 3) for v in next_aim_end],
+            "timestamp": time.time(),
+        }
+        self.predicted_move = pred
+        return pred
+
     async def go_pickup_ready(self, speed: float = 0.6) -> dict:
         await self.move_joints(np.radians(PICKUP_READY_DEG), speed=speed, label="pickup_ready")
         await self.set_gripper(1.0, label="pickup_open")
@@ -438,25 +574,48 @@ class VektorArm:
                     target_xy = [round(tx, 3), round(ty, 3)]
                     found_vision = True
 
+            # Project paper onto the 3D simulation desk immediately before descending!
+            self.last_paper_3d = {
+                "pos": [target_xy[0], target_xy[1], 0.026],
+                "conf": round(pkt.conf if found_vision else 0.72, 2),
+                "state": "on_table",
+                "found_by_vision": found_vision,
+                "timestamp": time.time(),
+            }
+
             # Solve safe hover + gentle table grasp via 7-DoF IK
             approach_down = np.array([0.0, 0.25, -0.968], dtype=float)
             ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.13], approach=approach_down, q_seed=self.q())
             ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.036], approach=approach_down, q_seed=q_hover if ok_h else self.q())
 
             if ok_h and ok_g:
-                await self.move_joints(q_hover, speed=0.55, label="hovering_paper")
-                await self.move_joints(q_grasp, speed=0.38, label="descending_paper", check_clearance=False)
+                await self.move_joints(q_hover, speed=0.52, label="hovering_paper")
+                await self.move_joints(q_grasp, speed=0.35, label="descending_paper", check_clearance=False)
                 g_res = await self.grasp()
-                await self.move_joints(q_hover, speed=0.55, label="lifting_paper", check_clearance=False)
+                self.last_paper_3d = {
+                    "pos": [target_xy[0], target_xy[1], 0.036],
+                    "conf": round(pkt.conf if found_vision else 0.72, 2),
+                    "state": "in_gripper",
+                    "found_by_vision": found_vision,
+                    "timestamp": time.time(),
+                }
+                await self.move_joints(q_hover, speed=0.52, label="lifting_paper", check_clearance=False)
             else:
                 # Safe fallback: move to pickup ready so user can tap paper into jaws
-                await self.go_pickup_ready(speed=0.55)
+                await self.go_pickup_ready(speed=0.52)
                 await asyncio.sleep(0.4)
                 g_res = await self.grasp()
+                self.last_paper_3d = {
+                    "pos": [target_xy[0], target_xy[1], 0.10],
+                    "conf": 0.72,
+                    "state": "in_gripper",
+                    "found_by_vision": found_vision,
+                    "timestamp": time.time(),
+                }
 
             # Light paper can sit in closed jaws without stalling servo width; confirm loaded
             self.paper_override = True
-            await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=0.60, rear=True)
+            await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=0.58, rear=True)
             return {
                 "ok": True,
                 "found_by_vision": found_vision,
@@ -565,6 +724,12 @@ class VektorArm:
                 if release_flag:
                     self.holding = False
                     self.paper_override = False
+                    if self.last_paper_3d is not None:
+                        self.last_paper_3d = {
+                            **self.last_paper_3d,
+                            "state": "thrown",
+                            "timestamp": time.time(),
+                        }
                 self.activity = "idle"
 
         await asyncio.sleep(0.2)
@@ -633,6 +798,8 @@ class VektorArm:
             "activity": self.activity,
             "rear_mode": self.rear_mode,
             "facing_rear": self.is_facing_rear(),
+            "folded_rest": self.is_folded_rest(),
+            "rest_pose_deg": self.rest_pose_deg,
             "pan_deg": self.current_pan_deg(),
             "tilt_deg": self.current_tilt_deg(),
             "joints": joints,
@@ -643,6 +810,8 @@ class VektorArm:
             },
             "ee": ee,
             "target_3d": self.last_stereo,
+            "paper_3d": self.last_paper_3d,
+            "predicted_move": self.predicted_move,
             "health": {
                 "max_temp_c": max_temp,
                 "min_volt": round(min_volt if min_volt < 90 else 0.0, 1),

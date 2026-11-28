@@ -140,6 +140,7 @@ class ServoBus:
         self.readings: dict[int, ServoReading] = {}
         self.last_update: float = 0.0
         self.port_name: str = ""
+        self.connect_generation: int = 0
 
     @property
     def state_age(self) -> float:
@@ -158,13 +159,15 @@ class ServoBus:
     async def sync_write(self, address: int, values: dict[int, bytes]) -> None:
         raise NotImplementedError
 
-    async def write_goals(self, ticks: dict[int, int]) -> None:
+    async def write_goals(self, ticks: dict[int, int], *, clamp_to_cal: bool = True) -> None:
         safe: dict[int, bytes] = {}
         for sid, t in ticks.items():
-            cal = self.calibration.get(sid)
-            if cal is not None:
-                t = max(cal.range_min + 8, min(cal.range_max - 8, int(t)))
-            safe[sid] = (int(t) & 0xFFFF).to_bytes(2, "little")
+            iv = max(0, min(TICKS - 1, int(t)))
+            if clamp_to_cal:
+                cal = self.calibration.get(sid)
+                if cal is not None:
+                    iv = max(cal.range_min + 8, min(cal.range_max - 8, iv))
+            safe[sid] = (iv & 0xFFFF).to_bytes(2, "little")
         await self.sync_write(REG_GOAL_POSITION, safe)
 
     async def write_speed(self, speeds: dict[int, int]) -> None:
@@ -300,7 +303,8 @@ class STS3215SerialBus(ServoBus):
             try:
                 if self._fd is None:
                     self._fd = self._open_port()
-                    log.info("Opened serial bus %s", self.port_name)
+                    self.connect_generation += 1
+                    log.info("Opened serial bus %s (gen=%d)", self.port_name, self.connect_generation)
                 snap: dict[int, ServoReading] = {}
                 with self._io_lock:
                     for sid in ALL_IDS:

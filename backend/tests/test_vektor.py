@@ -126,9 +126,10 @@ def test_score_prediction_exact_and_tolerance() -> None:
     assert res2["exact_match"] == 0
 
 
-def test_fastapi_sim_mode_endpoints() -> None:
+def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
     cfg = VektorConfig()
     cfg.sim = True
+    cfg.rest_pose_path = tmp_path / "rest_pose.json"
     app = create_app(cfg)
     with TestClient(app) as client:
         r_meta = client.get("/api/meta")
@@ -147,6 +148,14 @@ def test_fastapi_sim_mode_endpoints() -> None:
         r_home = client.post("/api/arm/home")
         assert r_home.status_code == 200
         assert r_home.json()["ok"] is True
+
+        # Safe physical rest pose endpoints
+        r_save_rest = client.post("/api/arm/rest/save")
+        assert r_save_rest.status_code == 200
+        assert r_save_rest.json()["ok"] is True
+        r_rest = client.post("/api/arm/rest", json={"release_after": False})
+        assert r_rest.status_code == 200
+        assert r_rest.json()["ok"] is True
 
         # Rear dry throw behind the table
         r_throw = client.post("/api/arm/throw", json={"pan_deg": 10.0, "style": "normal", "dry": True, "behind": True})

@@ -157,6 +157,8 @@ class VisionPacket:
     flipped_180: bool = False
     pinhole_depth_m: float | None = None
     world_pos_3d: list[float] | None = None
+    paper_world_pos_3d: list[float] | None = None
+    paper_conf: float = 0.0
     fps: float = 0.0
     inference_ms: float = 0.0
     width: int = 640
@@ -495,7 +497,10 @@ class OfflineVisionEngine:
                         flipped = True
                     dets_faces = self.detect_faces(frame, try_inverted_fallback=True)
                     dets_bins = self.detect_bins(frame) if self.target_mode == "bin" else []
-                    dets_paper = self.detect_paper_blobs(frame) if self.target_mode == "paper" else []
+                    # Also detect paper whenever explicitly in paper mode OR when camera is pointed downward at the table
+                    T_now = self._arm_tcp_provider()
+                    looking_at_table = T_now is not None and float(T_now[2, 2]) < -0.35
+                    dets_paper = self.detect_paper_blobs(frame) if (self.target_mode == "paper" or looking_at_table) else []
                     dets = dets_faces + dets_bins + dets_paper
                 else:
                     source = "digital_twin"
@@ -506,11 +511,35 @@ class OfflineVisionEngine:
                 primary = matching[0] if matching else (dets[0] if dets else None)
                 depth_m = None
                 pos_3d = None
+                paper_pos_3d = None
+                paper_conf = 0.0
                 px_center: list[float] = []
                 if primary is not None:
                     x1, y1, x2, y2 = primary.box
                     px_center = [round((x1 + x2) * 0.5, 1), round((y1 + y2) * 0.5, 1)]
                     depth_m, pos_3d = self._estimate_3d_pinhole(primary, frame.shape[1], frame.shape[0], flipped)
+
+                paper_dets = [d for d in dets if d.target_type == "paper"]
+                if paper_dets:
+                    T_tool = self._arm_tcp_provider()
+                    if T_tool is not None:
+                        px1, py1, px2, py2 = paper_dets[0].box
+                        pt_tbl = pixel_to_table_point(
+                            (px1 + px2) * 0.5,
+                            (py1 + py2) * 0.5,
+                            frame.shape[1],
+                            frame.shape[0],
+                            T_tool,
+                            table_z=0.024,
+                            flipped_180=flipped,
+                        )
+                        if pt_tbl is not None:
+                            paper_pos_3d = [
+                                round(max(-0.28, min(0.28, float(pt_tbl[0]))), 3),
+                                round(max(0.12, min(0.38, float(pt_tbl[1]))), 3),
+                                0.026,
+                            ]
+                            paper_conf = round(paper_dets[0].conf, 3)
 
                 fps_count += 1
                 now = time.monotonic()
@@ -534,6 +563,8 @@ class OfflineVisionEngine:
                     flipped_180=flipped,
                     pinhole_depth_m=depth_m,
                     world_pos_3d=pos_3d,
+                    paper_world_pos_3d=paper_pos_3d,
+                    paper_conf=paper_conf,
                     fps=round(fps, 1),
                     inference_ms=round(inf_ms, 1),
                     width=frame.shape[1],

@@ -1,0 +1,4 @@
+{
+  "q_deg": [-0.8, -90.5, 89.6, 8.3, 0.0, -34.3, 0.0],
+  "note": "Measured safe physical tabletop folded rest pose (min_z=0.089m, all 8 servos within calibrated bounds)"
+}

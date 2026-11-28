@@ -67,6 +67,7 @@ class VektorConfig:
     frontend_dist: Path = REPO_ROOT / "frontend" / "dist"
     yunet_model: Path = REPO_ROOT / "models" / "vision" / "face_detection_yunet_2023mar.onnx"
     distil_dir: Path = REPO_ROOT / "distil"
+    rest_pose_path: Path = REPO_ROOT / "config" / "rest_pose.json"
 
     # Motion safety limits
     control_hz: float = 50.0

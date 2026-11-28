@@ -63,6 +63,10 @@ class PaperStateRequest(BaseModel):
     holding: bool
 
 
+class RestRequest(BaseModel):
+    release_after: bool = False
+
+
 class SimTargetRequest(BaseModel):
     pan_deg: float = Field(default=24.0, ge=-70.0, le=70.0)
     tilt_deg: float = Field(default=-4.0, ge=-25.0, le=25.0)
@@ -218,6 +222,15 @@ class VektorRuntime:
                         "method": "pinhole_live",
                         "timestamp": time.time(),
                     }
+                # Continuously project detected tabletop paper into 3D twin when not yet in gripper
+                if pkt.paper_world_pos_3d and not self.arm.is_holding_paper:
+                    snap["paper_3d"] = {
+                        "pos": pkt.paper_world_pos_3d,
+                        "conf": pkt.paper_conf,
+                        "state": "on_table",
+                        "found_by_vision": True,
+                        "timestamp": time.time(),
+                    }
                 snap["autonomous"] = {
                     "running": self.auto_running,
                     "mission": self.mission,
@@ -356,6 +369,17 @@ class VektorRuntime:
                     pan_deg=pan_deg,
                     tilt_deg=tilt_deg,
                     scan_dir=self.scan_dir,
+                )
+
+                self.arm.predict_next_move_3d(
+                    action=dec.action,
+                    pan_delta_deg=dec.pan_delta_deg,
+                    tilt_delta_deg=dec.tilt_delta_deg,
+                    throw_style=dec.throw_style,
+                    status=dec.status,
+                    latency_ms=dec.latency_ms,
+                    model_name=dec.model_name,
+                    model_variant=dec.model_variant,
                 )
 
                 rec = {**dec.to_dict(), "t": time.time(), "mission": self.mission, "pan_deg": pan_deg, "tilt_deg": tilt_deg}
@@ -595,6 +619,25 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
         try:
             await rt.stop_autonomous()
             return await rt.arm.go_home()
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/rest")
+    async def api_rest(req: RestRequest):
+        try:
+            await rt.stop_autonomous()
+            res = await rt.arm.go_rest(release_after=req.release_after)
+            rt.emit("log", level="info", text=f"Parked gently at rest pose (torque_released={req.release_after})")
+            return res
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/rest/save")
+    async def api_rest_save():
+        try:
+            res = rt.arm.save_current_as_rest()
+            rt.emit("log", level="info", text=f"Saved new physical rest pose: {res['rest_pose_deg']}")
+            return res
         except ArmError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
