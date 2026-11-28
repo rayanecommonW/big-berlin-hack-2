@@ -494,6 +494,8 @@ class VektorRuntime:
                             "model_name": dec.model_name,
                         }
                     )
+                    self.vision.status_banner = "THROW COMPLETE -> FOLDING GENTLY TO REST POSE..."
+                    await self.arm.go_rest(release_after=True)
                     break
 
                 await asyncio.sleep(max(0.02, step_period - (time.monotonic() - t0)))
