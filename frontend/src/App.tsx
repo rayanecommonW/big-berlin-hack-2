@@ -40,6 +40,8 @@ export function App() {
     error: null,
   });
   const [cmdInput, setCmdInput] = useState('');
+  const [robotSpeech, setRobotSpeech] = useState('');
+  const [ttsVoice, setTtsVoice] = useState('am_puck');
   const [manualPan, setManualPan] = useState(0);
   const [manualTilt, setManualTilt] = useState(0);
   const [rearMode, setRearMode] = useState(true);
@@ -100,6 +102,14 @@ export function App() {
             } else {
               if (msg.kind === 'history_updated' || msg.kind === 'mission_start' || msg.kind === 'mission_end') {
                 void refreshHistory();
+              }
+              if (msg.kind === 'speech' && typeof msg.text === 'string') {
+                const durMs = Math.max(1200, Math.round((Number(msg.duration_s) || 1.2) * 1000) + 550);
+                voiceClient.deafen(durMs);
+                setRobotSpeech(msg.text);
+                window.setTimeout(() => {
+                  setRobotSpeech((cur) => (cur === msg.text ? '' : cur));
+                }, Math.max(2600, durMs + 800));
               }
               setEvents((prev) => [msg as SystemEvent, ...prev].slice(0, 30));
             }
@@ -332,6 +342,47 @@ export function App() {
                       onClick={() => void postJson('/api/slm/variant', { variant: 'base_model' })}
                     >
                       Base 0.8B
+                    </button>
+                  </div>
+
+                  <div className="drawer-heading" style={{ marginTop: 4 }}>
+                    <span>Local Kokoro voice</span>
+                    <button
+                      className="btn-link"
+                      onClick={() => void postJson('/api/voice/config', { muted: !auto?.voice_muted })}
+                    >
+                      {auto?.voice_muted ? 'Muted (unmute)' : 'Sound on'}
+                    </button>
+                  </div>
+                  <div className="row-gap">
+                    <select
+                      className="select-box"
+                      value={auto?.tts_voice || ttsVoice}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setTtsVoice(v);
+                        void postJson('/api/voice/config', {
+                          voice: v,
+                          sample_text: "Alright, bet, I'm gonna throw it, man. Kobe!",
+                        });
+                      }}
+                    >
+                      <option value="am_puck">Puck (playful)</option>
+                      <option value="am_fenrir">Fenrir (bold)</option>
+                      <option value="am_michael">Michael (smooth)</option>
+                      <option value="af_heart">Heart (warm)</option>
+                    </select>
+                    <button
+                      className="btn btn-soft btn-sm"
+                      onClick={() =>
+                        void postJson('/api/voice/config', {
+                          voice: auto?.tts_voice || ttsVoice,
+                          muted: false,
+                          sample_text: 'Get ready to catch. Kobe!',
+                        })
+                      }
+                    >
+                      Test
                     </button>
                   </div>
                 </div>
@@ -572,10 +623,14 @@ export function App() {
               </div>
             </aside>
 
-            {/* Live local Whisper voice banner */}
-            {(voiceState.listening || voiceState.heard || voiceState.error) && (
+            {/* Live local Whisper + Kokoro voice banner */}
+            {(robotSpeech || voiceState.listening || voiceState.heard || voiceState.error) && (
               <div className="voice-toast" role="status">
-                {voiceState.error ? (
+                {robotSpeech ? (
+                  <span>
+                    Vektor: &ldquo;{robotSpeech}&rdquo;
+                  </span>
+                ) : voiceState.error ? (
                   <span>Mic: {voiceState.error}</span>
                 ) : voiceState.transcribing ? (
                   <span>Whisper thinking locally...</span>
@@ -593,7 +648,7 @@ export function App() {
                   </>
                 ) : (
                   <span>
-                    Listening locally (Whisper) <span className="voice-toast-muted">say &ldquo;hey shoot at me&rdquo;</span>
+                    Listening locally (Whisper) <span className="voice-toast-muted">say &ldquo;hey throw it at me&rdquo;</span>
                   </span>
                 )}
               </div>

@@ -151,8 +151,9 @@ export class LocalVoiceClient {
         return;
       }
       if (data.text) {
-        // Brief deaf window while macOS `say` speaks the short acknowledgment
-        this.vad.deafUntil = performance.now() + 1400;
+        // Stay deaf while Vektor plays its Kokoro reply so the mic never hears its own voice
+        const replyMs = Math.max(900, Math.round(((data as { reply_duration_s?: number }).reply_duration_s ?? 1.2) * 1000) + 550);
+        this.deafen(replyMs);
         this.patch({
           transcribing: false,
           heard: data.text,
@@ -270,6 +271,17 @@ export class LocalVoiceClient {
     this.analyser = null;
     this.samples = null;
     this.patch({ listening: false, capturing: false, level: 0 });
+  }
+
+  /** Keep hands-free VAD deaf for `ms` while Vektor is talking over speakers. */
+  deafen(ms: number): void {
+    const until = performance.now() + Math.max(300, ms);
+    if (until > this.vad.deafUntil) this.vad.deafUntil = until;
+    if (this.vad.active) {
+      this.vad.active = false;
+      void this.stopRecorder();
+      this.patch({ capturing: false });
+    }
   }
 
   async toggle(): Promise<void> {

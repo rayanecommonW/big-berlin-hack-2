@@ -81,6 +81,12 @@ class VariantRequest(BaseModel):
     variant: Literal["distil_tuned", "base_model"]
 
 
+class VoiceConfigRequest(BaseModel):
+    voice: str | None = Field(default=None, max_length=32)
+    muted: bool | None = None
+    sample_text: str | None = Field(default=None, max_length=140)
+
+
 class PromptTestRequest(BaseModel):
     mission: Literal["throw_person", "throw_bin", "track_only", "pickup", "idle"] = "throw_person"
     user_cmd: str = Field(default="", max_length=160)
@@ -134,6 +140,13 @@ class VektorRuntime:
         self.last_paper_seen: dict[str, Any] | None = None
 
         self.arm.on_plan = lambda pts: self.emit("plan", path=pts)
+        self.arm.on_launch = self._on_arm_launch
+
+    def _on_arm_launch(self, dry: bool) -> None:
+        if self.cfg.sim:
+            return
+        line = "Fake out!" if dry else "Kobe!"
+        asyncio.create_task(self.say_callout(line))
 
     def _create_bus(self) -> ServoBus:
         if self.cfg.sim or not self.cfg.serial_port:
@@ -364,6 +377,9 @@ class VektorRuntime:
                     "recording_id": self.recorder.active_run_id,
                     "voice_ready": self.voice.model_available,
                     "voice_warmed": self.voice._warmed,
+                    "voice_speaking": self.voice.is_speaking,
+                    "voice_muted": self.voice.tts.muted,
+                    "tts_voice": self.voice.tts.voice,
                 }
                 self.broadcast(snap)
 
@@ -438,7 +454,32 @@ class VektorRuntime:
             source=source,
         )
         self._auto_task = asyncio.create_task(self._autonomous_loop(grab_first=grab_first), name="vektor-auto")
+        if source != "voice" and not self.cfg.sim:
+            if mission in ("throw_person", "throw_bin"):
+                line = (
+                    "Alright, bet, grabbing the paper first. Get ready to catch!"
+                    if grab_first
+                    else "Alright, bet, I'm gonna throw it, man. Get ready to catch!"
+                )
+                asyncio.create_task(self.say_callout(line))
+            elif mission == "track_only":
+                asyncio.create_task(self.say_callout("Got eyes on you. Tell me when to shoot."))
         return {"ok": True, "mission": mission, "user_cmd": self.user_cmd, "rear_mode": rear_mode, "run_id": run_id}
+
+    async def say_callout(self, text: str, *, wait: bool = False) -> dict[str, Any]:
+        """Speak via local Kokoro-82M neural TTS and emit a caption event to the UI."""
+        if not text:
+            return {"ok": True, "spoken": False, "duration_s": 0.0}
+        res = await self.voice.speak(text, wait=wait)
+        if res.get("spoken"):
+            self.emit(
+                "speech",
+                text=text,
+                duration_s=res.get("duration_s", 0.6),
+                provider=res.get("provider", "kokoro"),
+                voice=res.get("voice", self.voice.tts.voice),
+            )
+        return res
 
     async def execute_voice_command(self, text: str, *, speak: bool = True) -> dict[str, Any]:
         """Parse a local spoken transcript and trigger the matching Vektor action immediately."""
@@ -447,6 +488,7 @@ class VektorRuntime:
         self.voice.last_intent = intent.summary
         action_res: dict[str, Any] = {"ok": True}
         if intent.kind == "stop":
+            self.voice.stop_speaking()
             await self.emergency_stop()
         elif intent.kind == "rest":
             await self.stop_autonomous()
@@ -467,8 +509,9 @@ class VektorRuntime:
                 grab_first=intent.grab_first,
                 source="voice",
             )
-        if speak and intent.reply:
-            self.voice.speak_local(intent.reply)
+        speech_info: dict[str, Any] = {"duration_s": 0.0}
+        if speak and intent.reply and not self.cfg.sim:
+            speech_info = await self.say_callout(intent.reply, wait=False)
         self.emit("voice", text=text, intent=intent.kind, summary=intent.summary, reply=intent.reply)
         return {
             "ok": True,
@@ -476,6 +519,7 @@ class VektorRuntime:
             "intent": intent.kind,
             "summary": intent.summary,
             "reply": intent.reply,
+            "reply_duration_s": speech_info.get("duration_s", 0.0),
             "result": action_res,
         }
 
@@ -512,6 +556,8 @@ class VektorRuntime:
                 self.recorder.update_metrics(holding=bool(grab_res.get("holding")), grip_width_mm=float(lw))
                 if grab_res.get("holding"):
                     self.vision.status_banner = f"CUBE GRABBED (free-air w={lw}mm) -> SWINGING TO REAR VIEW"
+                    if not self.cfg.sim:
+                        asyncio.create_task(self.say_callout("Got it! Finding you now."))
                 else:
                     self.vision.status_banner = f"NO CUBE IN JAWS (free-air w={lw}mm) -> HOLDING"
             elif self.mission in ("throw_person", "throw_bin", "track_only"):
@@ -1135,6 +1181,21 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
     @app.get("/api/voice/status")
     async def api_voice_status():
         return rt.voice.status()
+
+    @app.post("/api/voice/config")
+    async def api_voice_config(req: VoiceConfigRequest):
+        from .voice import VOICE_PRESETS
+
+        if req.voice is not None and req.voice in VOICE_PRESETS:
+            rt.voice.tts.voice = req.voice
+        if req.muted is not None:
+            rt.voice.tts.muted = req.muted
+            if req.muted:
+                rt.voice.stop_speaking()
+        spoken = None
+        if req.sample_text and not rt.cfg.sim:
+            spoken = await rt.say_callout(req.sample_text, wait=False)
+        return {"ok": True, "status": rt.voice.status(), "spoken": spoken}
 
     @app.post("/api/voice/utterance")
     async def api_voice_utterance(request: Request, speak: bool = True):

@@ -106,6 +106,9 @@ export interface AutonomousStatus {
   recording_id?: string | null;
   voice_ready?: boolean;
   voice_warmed?: boolean;
+  voice_speaking?: boolean;
+  voice_muted?: boolean;
+  tts_voice?: string;
 }
 
 export interface HistoryShot {

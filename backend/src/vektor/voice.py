@@ -1,15 +1,19 @@
-"""100% local offline voice listener: Silero VAD + MLX Whisper Large v3 Turbo + local command router."""
+"""100% local offline voice stack: Silero VAD + MLX Whisper Large v3 Turbo + Kokoro-82M neural TTS."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +26,23 @@ from .config import VektorConfig
 log = logging.getLogger("vektor.voice")
 
 SAMPLE_RATE = 16000
+
+VOICE_PRESETS: dict[str, str] = {
+    "am_puck": "Puck (playful)",
+    "am_fenrir": "Fenrir (bold)",
+    "am_michael": "Michael (smooth)",
+    "af_heart": "Heart (warm)",
+}
+
+# Pre-warmed callouts cached to disk so "Kobe!" plays with 0 ms latency at throw time
+PREWARM_LINES: tuple[str, ...] = (
+    "Kobe!",
+    "Fake out!",
+    "Alright, bet, I'm gonna throw it, man. Get ready to catch!",
+    "Alright, bet, grabbing the paper first. Get ready to catch!",
+    "Got it! Finding you now.",
+    "Stopping now.",
+)
 
 _EXTENSIONS = {
     "audio/webm": ".webm",
@@ -79,6 +100,14 @@ def _find_ffmpeg() -> str | None:
     return shutil.which("ffmpeg") or ("/opt/homebrew/bin/ffmpeg" if Path("/opt/homebrew/bin/ffmpeg").exists() else None)
 
 
+def _wav_duration(path: Path) -> float:
+    try:
+        with wave.open(str(path), "rb") as w:
+            return w.getnframes() / float(max(1, w.getframerate()))
+    except Exception:
+        return 0.6
+
+
 @dataclass
 class VoiceTranscript:
     text: str = ""
@@ -105,7 +134,7 @@ class VoiceIntent:
 
 
 def parse_voice_intent(text: str, *, is_holding: bool, default_rear: bool = True) -> VoiceIntent:
-    """Fast 100% local intent router: converts spoken phrases directly into Vektor arm actions."""
+    """Fast 100% local intent router: converts spoken phrases directly into Vektor arm actions + punchy replies."""
     clean = _norm(text)
     if not clean:
         return VoiceIntent(kind="ignore", summary="empty")
@@ -113,15 +142,15 @@ def parse_voice_intent(text: str, *, is_holding: bool, default_rear: bool = True
 
     # 1) Immediate safety stop (highest priority!)
     if any(w in words for w in ("stop", "freeze", "halt", "abort", "cancel")) and "dont stop" not in clean and "don t stop" not in clean:
-        return VoiceIntent(kind="stop", reply="Stopping.", summary="Emergency stop")
+        return VoiceIntent(kind="stop", reply="Stopping now.", summary="Emergency stop")
 
     # 2) Park / rest / sleep
     if any(w in words for w in ("park", "rest", "sleep", "fold", "relax", "down")):
-        return VoiceIntent(kind="rest", reply="Parking arm.", summary="Park and relax")
+        return VoiceIntent(kind="rest", reply="Alright, folding back to rest.", summary="Park and relax")
 
     # 3) Instant camera screenshot
     if any(p in clean for p in ("screenshot", "take a photo", "take a picture", "snap a pic", "snapshot")):
-        return VoiceIntent(kind="snapshot", reply="Snapshot saved.", summary="Save wrist snapshot")
+        return VoiceIntent(kind="snapshot", reply="Snapped it. Check History.", summary="Save wrist snapshot")
 
     wants_high = any(w in clean for w in ("high", "lob", "arc", "cloche", "moon", "rainbow"))
     wants_flat = any(w in clean for w in ("flat", "fast", "hard", "laser", "straight", "quick"))
@@ -136,24 +165,37 @@ def parse_voice_intent(text: str, *, is_holding: bool, default_rear: bool = True
 
     style_hint = "fake dry" if wants_fake else ("flat" if wants_flat else ("high en cloche" if wants_high or not wants_flat else "normal"))
 
-    # 4) Shoot / throw commands (e.g. "hey shoot at me", "pick it up and throw it", "throw in the bin")
+    # 4) Shoot / throw commands (e.g. "hey shoot at me", "throw it at me", "pick it up and lob it")
     if wants_shoot or wants_bin:
         mission = "throw_bin" if wants_bin else "throw_person"
-        # If the user asks to shoot/throw and jaws are empty (and it's not a dry/fake swing), pick up first!
-        grab_first = (wants_pick or (not is_holding and not wants_fake))
+        grab_first = wants_pick or (not is_holding and not wants_fake)
         assume_holding = not grab_first
         cmd = f"{text.strip()} {style_hint}".strip()
         if wants_fake:
-            reply = "Locking on for a fake throw."
+            reply = "Alright, bet, running a fake out."
             summary = "Aim and fake throw"
         elif wants_bin:
-            reply = "Aiming for the bin." if not grab_first else "Grabbing paper and aiming for the bin."
+            reply = (
+                "Alright, bet, grabbing the paper and aiming for the bin."
+                if grab_first
+                else "Bet, lining up the bin right now."
+            )
             summary = "Pick up and throw to bin" if grab_first else "Aim and throw to bin"
         elif grab_first:
-            reply = "Grabbing the paper and locking on."
+            reply = random.choice(  # noqa: S311
+                (
+                    "Alright, bet, grabbing the paper first. Get ready to catch!",
+                    "Bet, let me grab it and throw it to you. Get ready to catch!",
+                )
+            )
             summary = "Pick up paper, aim, and shoot"
         else:
-            reply = "Locking on, sending it."
+            reply = random.choice(  # noqa: S311
+                (
+                    "Alright, bet, I'm gonna throw it, man. Get ready to catch!",
+                    "Bet, locking on. Get ready to catch!",
+                )
+            )
             summary = "Look, aim, and shoot"
         return VoiceIntent(
             kind="mission",
@@ -168,7 +210,7 @@ def parse_voice_intent(text: str, *, is_holding: bool, default_rear: bool = True
 
     # 5) Pick up only
     if wants_pick:
-        return VoiceIntent(kind="grab", reply="Picking up the paper.", summary="Pick up paper from desk")
+        return VoiceIntent(kind="grab", reply="Alright, bet, grabbing the paper.", summary="Pick up paper from desk")
 
     # 6) Look / track / aim only
     if wants_track:
@@ -179,7 +221,7 @@ def parse_voice_intent(text: str, *, is_holding: bool, default_rear: bool = True
             grab_first=False,
             assume_holding=True,
             rear_mode=rear,
-            reply="Tracking you now.",
+            reply="Got eyes on you. Tell me when to shoot.",
             summary="Look and track face in 3D",
         )
 
@@ -192,7 +234,7 @@ def parse_voice_intent(text: str, *, is_holding: bool, default_rear: bool = True
             grab_first=False,
             assume_holding=True,
             rear_mode=rear,
-            reply="I'm looking. Tell me when to shoot.",
+            reply="Yo, I'm ready. Tell me when to send it.",
             summary="Look around and track face",
         )
 
@@ -312,15 +354,165 @@ class SileroVAD:
         return hits * self.WINDOW / SAMPLE_RATE, peak
 
 
-class LocalVoiceEngine:
-    """100% offline Apple Silicon MLX Whisper + Silero VAD + macOS local spoken reply."""
+class LocalKokoroTTS:
+    """Self-hosted Kokoro-82M neural TTS with disk cache + instant afplay output (falls back to macOS say)."""
 
-    INITIAL_PROMPT = "Hey Vektor, shoot at me, throw high en cloche, pick up paper, track me, throw to bin, fake throw, park, stop."
+    def __init__(self, cfg: VektorConfig) -> None:
+        self.cfg = cfg
+        self.model_path = cfg.kokoro_dir / "kokoro-v1.0.onnx"
+        self.voices_path = cfg.kokoro_dir / "voices-v1.0.bin"
+        self.cache_dir = cfg.recordings_dir.parent / "tts_cache"
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.voice = cfg.tts_voice if cfg.tts_voice in VOICE_PRESETS else "am_puck"
+        self.speed = cfg.tts_speed
+        self.muted = False
+        self._kokoro = None
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vektor-tts")
+        self._play_proc: subprocess.Popen | None = None
+        self.provider: str = "kokoro" if self.kokoro_available else ("say" if shutil.which("say") else "none")
+        self.warmed = False
+        self.speaking_until: float = 0.0
+        self.last_spoken: str = ""
+
+    @property
+    def kokoro_available(self) -> bool:
+        return self.model_path.is_file() and self.voices_path.is_file()
+
+    def _load_kokoro(self):
+        with self._lock:
+            if self._kokoro is None and self.kokoro_available:
+                from kokoro_onnx import Kokoro
+
+                logging.getLogger("phonemizer").setLevel(logging.ERROR)
+                self._kokoro = Kokoro(str(self.model_path), str(self.voices_path))
+            return self._kokoro
+
+    def _cache_path(self, text: str, voice: str) -> Path:
+        key = hashlib.sha1(f"{voice}:{self.speed:.2f}:{text.strip()}".encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+        return self.cache_dir / f"{key}.wav"
+
+    def synthesize(self, text: str, voice: str | None = None) -> tuple[Path | None, float, float]:
+        """Synthesize (or reuse cached) mono WAV for `text`. Returns (path, duration_s, synth_ms)."""
+        clean = text.strip()
+        if not clean:
+            return None, 0.0, 0.0
+        v = voice or self.voice
+        out = self._cache_path(clean, v)
+        if out.is_file() and out.stat().st_size > 128:
+            return out, _wav_duration(out), 0.0
+
+        t0 = time.perf_counter()
+        tmp = out.with_suffix(".tmp.wav")
+        if self.kokoro_available:
+            try:
+                import soundfile as sf
+
+                kokoro = self._load_kokoro()
+                if kokoro is not None:
+                    samples, sr = kokoro.create(clean, voice=v, speed=self.speed, lang="en-us")
+                    if len(samples) > 0:
+                        sf.write(str(tmp), samples, sr, subtype="PCM_16", format="WAV")
+                        os.replace(tmp, out)
+                        self.provider = "kokoro"
+                        self.warmed = True
+                        return out, len(samples) / float(sr), (time.perf_counter() - t0) * 1000.0
+            except Exception as exc:
+                log.warning("Kokoro TTS failed (%s); falling back to macOS say", exc)
+
+        say_bin = shutil.which("say")
+        if say_bin:
+            try:
+                subprocess.run(  # noqa: S603
+                    [say_bin, "--file-format=WAVE", "--data-format=LEI16@24000", "-o", str(tmp), "--", clean],
+                    check=True,
+                    capture_output=True,
+                    timeout=20,
+                )
+                os.replace(tmp, out)
+                self.provider = "say"
+                self.warmed = True
+                return out, _wav_duration(out), (time.perf_counter() - t0) * 1000.0
+            except Exception as exc:
+                log.debug("macOS say synth failed: %s", exc)
+        return None, 0.0, 0.0
+
+    def warm(self) -> float:
+        t0 = time.perf_counter()
+        for line in PREWARM_LINES:
+            try:
+                self.synthesize(line)
+            except Exception as exc:
+                log.debug("TTS prewarm skipped line: %s", exc)
+                break
+        ms = (time.perf_counter() - t0) * 1000.0
+        if self.warmed:
+            log.info("Local Kokoro TTS (%s, voice=%s) warmed + cached %d lines in %.0f ms", self.provider, self.voice, len(PREWARM_LINES), ms)
+        return ms
+
+    def play_wav(self, path: Path, duration_s: float, text: str) -> None:
+        if self.muted or not path.is_file():
+            return
+        afplay = shutil.which("afplay")
+        if not afplay:
+            return
+        try:
+            if self._play_proc is not None and self._play_proc.poll() is None:
+                self._play_proc.terminate()
+            self._play_proc = subprocess.Popen(  # noqa: S603
+                [afplay, str(path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.last_spoken = text
+            self.speaking_until = time.monotonic() + max(0.35, duration_s)
+        except Exception as exc:
+            log.debug("afplay playback skipped: %s", exc)
+
+    def stop_playback(self) -> None:
+        if self._play_proc is not None and self._play_proc.poll() is None:
+            try:
+                self._play_proc.terminate()
+            except Exception as exc:
+                log.debug("Could not stop playback: %s", exc)
+        self.speaking_until = 0.0
+
+    async def aspeak(self, text: str, *, wait: bool = False) -> dict[str, Any]:
+        """Synthesize off the event loop and play immediately through local speakers."""
+        if not text or self.muted:
+            return {"ok": True, "spoken": False, "text": text, "duration_s": 0.0}
+        loop = asyncio.get_running_loop()
+        path, dur, synth_ms = await loop.run_in_executor(self._executor, self.synthesize, text)
+        if path is None:
+            return {"ok": False, "spoken": False, "text": text, "duration_s": 0.0}
+        self.play_wav(path, dur, text)
+        if wait and dur > 0:
+            await asyncio.sleep(min(2.5, dur))
+        return {
+            "ok": True,
+            "spoken": True,
+            "text": text,
+            "duration_s": round(dur, 2),
+            "synth_ms": round(synth_ms, 1),
+            "provider": self.provider,
+            "voice": self.voice,
+        }
+
+    def close(self) -> None:
+        self.stop_playback()
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+
+class LocalVoiceEngine:
+    """100% offline Apple Silicon MLX Whisper + Silero VAD + Kokoro-82M neural TTS."""
+
+    INITIAL_PROMPT = "Hey Vektor, shoot at me, throw it at me, throw high en cloche, pick up paper, track me, throw to bin, fake throw, park, stop."
 
     def __init__(self, cfg: VektorConfig) -> None:
         self.cfg = cfg
         self.model_dir = cfg.whisper_model_dir
         self.vad = SileroVAD(cfg.silero_vad_path)
+        self.tts = LocalKokoroTTS(cfg)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vektor-stt")
         self._warmed = False
         self._warming = False
@@ -328,11 +520,14 @@ class LocalVoiceEngine:
         self.warm_ms: float | None = None
         self.last_heard: str = ""
         self.last_intent: str = ""
-        self._say_proc: subprocess.Popen | None = None
 
     @property
     def model_available(self) -> bool:
         return self.model_dir.is_dir() and (self.model_dir / "config.json").is_file()
+
+    @property
+    def is_speaking(self) -> bool:
+        return time.monotonic() < self.tts.speaking_until
 
     def status(self) -> dict[str, Any]:
         return {
@@ -341,7 +536,13 @@ class LocalVoiceEngine:
             "warming": self._warming,
             "model": self.model_dir.name if self.model_available else "missing",
             "vad_online": self.vad.available,
-            "tts_online": shutil.which("say") is not None,
+            "tts_online": self.tts.provider != "none",
+            "tts_provider": self.tts.provider,
+            "tts_voice": self.tts.voice,
+            "tts_voices": VOICE_PRESETS,
+            "tts_muted": self.tts.muted,
+            "speaking": self.is_speaking,
+            "last_spoken": self.tts.last_spoken,
             "warm_ms": round(self.warm_ms, 1) if self.warm_ms is not None else None,
             "last_heard": self.last_heard,
             "last_intent": self.last_intent,
@@ -349,23 +550,25 @@ class LocalVoiceEngine:
         }
 
     def warm(self) -> float:
-        if self._warmed or not self.model_available:
+        if self._warmed:
             return 0.0
         self._warming = True
         try:
             t0 = time.perf_counter()
-            rng = np.random.default_rng(0)
-            noise = (rng.standard_normal(SAMPLE_RATE) * 1e-3).astype(np.float32)
-            self.vad.speech_seconds(noise)
-            self._infer(noise)
+            if self.model_available:
+                rng = np.random.default_rng(0)
+                noise = (rng.standard_normal(SAMPLE_RATE) * 1e-3).astype(np.float32)
+                self.vad.speech_seconds(noise)
+                self._infer(noise)
+            self.tts.warm()
             self.warm_ms = (time.perf_counter() - t0) * 1000.0
             self._warmed = True
             self._error = None
-            log.info("Local MLX Whisper (%s) warmed in %.0f ms", self.model_dir.name, self.warm_ms)
+            log.info("Local voice stack warmed (STT=%s, TTS=%s/%s) in %.0f ms", self.model_dir.name, self.tts.provider, self.tts.voice, self.warm_ms)
             return self.warm_ms
         except Exception as exc:
             self._error = str(exc)
-            log.warning("Local Whisper warm-up failed: %s", exc)
+            log.warning("Local voice warm-up failed: %s", exc)
             return 0.0
         finally:
             self._warming = False
@@ -374,6 +577,7 @@ class LocalVoiceEngine:
         return await asyncio.get_running_loop().run_in_executor(self._executor, self.warm)
 
     def close(self) -> None:
+        self.tts.close()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def _infer(self, audio: np.ndarray) -> dict[str, Any]:
@@ -463,18 +667,8 @@ class LocalVoiceEngine:
     async def atranscribe(self, data: bytes, mime: str | None = None) -> VoiceTranscript:
         return await asyncio.get_running_loop().run_in_executor(self._executor, self.transcribe, data, mime)
 
-    def speak_local(self, text: str) -> None:
-        """Fire-and-forget local macOS speech confirmation (100% offline, never blocks)."""
-        say_bin = shutil.which("say")
-        if not text or not say_bin:
-            return
-        try:
-            if self._say_proc is not None and self._say_proc.poll() is None:
-                self._say_proc.terminate()
-            self._say_proc = subprocess.Popen(  # noqa: S603
-                [say_bin, "-r", "205", text],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception as exc:
-            log.debug("Local say playback skipped: %s", exc)
+    async def speak(self, text: str, *, wait: bool = False) -> dict[str, Any]:
+        return await self.tts.aspeak(text, wait=wait)
+
+    def stop_speaking(self) -> None:
+        self.tts.stop_playback()

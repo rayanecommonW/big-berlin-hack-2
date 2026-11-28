@@ -93,6 +93,20 @@ class VektorConfig:
             )
         )
     )
+    kokoro_dir: Path = field(
+        default_factory=lambda: Path(
+            os.getenv(
+                "VEKTOR_KOKORO_DIR",
+                str(
+                    REPO_ROOT / "models" / "kokoro"
+                    if (REPO_ROOT / "models" / "kokoro").exists()
+                    else Path.home() / "Documents" / "elrobot-agent" / "models" / "kokoro"
+                ),
+            )
+        )
+    )
+    tts_voice: str = field(default_factory=lambda: os.getenv("VEKTOR_TTS_VOICE", "am_puck"))
+    tts_speed: float = field(default_factory=lambda: float(os.getenv("VEKTOR_TTS_SPEED", "1.12")))
 
     # Motion safety limits
     control_hz: float = 50.0

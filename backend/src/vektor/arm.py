@@ -97,6 +97,7 @@ class VektorArm:
         self.last_paper_3d: dict | None = None
         self.predicted_move: dict | None = None
         self.on_plan: Callable[[list[list[float]]], None] | None = None
+        self.on_launch: Callable[[bool], None] | None = None
 
     def _load_rest_pose(self) -> list[float]:
         try:
@@ -790,6 +791,11 @@ class VektorArm:
         end_joints = BACK_END_DEG if use_behind else THROW_END_DEG
 
         await self.move_joints(np.radians([target_pan, *wind_joints]), speed=0.68, label="winding_up")
+        if self.on_launch is not None:
+            try:
+                self.on_launch(not release_flag)
+            except Exception as exc:
+                log.debug("on_launch callback error: %s", exc)
         await asyncio.sleep(0.18)
 
         end_rad = self.kin.clamp(np.radians([target_pan, *end_joints]), margin=self.cfg.limit_margin_rad)
