@@ -887,8 +887,10 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
         await rt.ch.record_eval_rows(ch_rows)
         return {"ok": True, "run_id": run_id, "summary": summary}
 
-    # Static assets (URDF + STL meshes) and built React UI
-    app.mount("/assets", StaticFiles(directory=cfg.assets_dir), name="assets")
+    # Static robot assets (URDF + STL meshes at /assets/arm) and built React UI (including Vite's /assets/*.js|css)
+    arm_assets_dir = cfg.assets_dir / "arm"
+    if arm_assets_dir.exists():
+        app.mount("/assets/arm", StaticFiles(directory=arm_assets_dir), name="arm_assets")
     if cfg.frontend_dist.exists():
         app.mount("/", StaticFiles(directory=cfg.frontend_dist, html=True), name="frontend")
     else:
