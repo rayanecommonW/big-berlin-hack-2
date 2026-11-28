@@ -361,16 +361,17 @@ class VektorArm:
             self.activity = "grasping"
             await self.enable()
             try:
-                # Firm clean pinch (torque 520) clamps compact ~22mm sticker cube securely WITHOUT sticking to jaw ridges
-                await self.bus.write_torque_limit({GRIPPER_ID: 520})
+                # Calibrated firm pinch (torque 580) clamps compact ~25mm paper cube securely in free air (27.8mm)
+                # while still snapping wide open to 52.5mm cleanly under 1000-torque catapult burst!
+                await self.bus.write_torque_limit({GRIPPER_ID: 580})
                 closed_tick = self._gripper_tick(0.0)
                 await self.bus.write_goals({GRIPPER_ID: closed_tick})
-                await asyncio.sleep(0.80)
+                await asyncio.sleep(0.85)
                 reached = self.gripper_open()
                 self.holding = reached > self.cfg.holding_min_open
                 if self.holding:
                     cur = self.bus.readings[GRIPPER_ID].tick
-                    step = 20 * (1 if closed_tick > cur else -1)
+                    step = 18 * (1 if closed_tick > cur else -1)
                     await self.bus.write_goals({GRIPPER_ID: cur + step})
                 return {
                     "ok": True,
@@ -573,11 +574,12 @@ class VektorArm:
             found_vision = False
             if pkt.visible and pkt.target_type == "paper" and pkt.pixel_center:
                 u, v = pkt.pixel_center
-                # Measured serrated jaw pad contact sweet-spot is (u=315, v=365) because camera tilts forward 27.5°!
-                dx = max(-0.08, min(0.08, (u - 315.0) * 0.00032))
-                dy = max(-0.06, min(0.09, (365.0 - v) * 0.00038))
+                # Empirically verified on hardware (proof_1_open_around_cube.jpg + proof_2_CUBE_LIFTED_IN_JAWS.jpg):
+                # (u_sweet=305, v_sweet=280) puts the cube dead-center (dx=+0.00) between the serrated jaws closer to base!
+                dx = max(-0.09, min(0.09, (u - 305.0) * 0.00031))
+                dy = max(-0.09, min(0.07, (280.0 - v) * 0.00031))
                 tx = max(-0.18, min(0.18, base_xy[0] + dx))
-                ty = max(0.15, min(0.31, base_xy[1] + dy))
+                ty = max(0.13, min(0.28, base_xy[1] + dy))
                 target_xy = [round(tx, 3), round(ty, 3)]
                 found_vision = True
 
@@ -593,43 +595,26 @@ class VektorArm:
             # Radial downward approach so 7-DoF IK solves 100% cleanly across the entire reachable desk
             r_xy = max(1e-4, math.hypot(target_xy[0], target_xy[1]))
             approach_down = np.array([0.14 * target_xy[0] / r_xy, 0.14 * target_xy[1] / r_xy, -0.990], dtype=float)
-            ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.120], approach=approach_down, q_seed=self.q())
+            ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=approach_down, q_seed=self.q())
             if not ok_h:
-                ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.120], approach=None, q_seed=self.q())
+                ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=None, q_seed=self.q())
 
             if ok_h:
                 await self.move_joints(q_hover, speed=0.50, label="hovering_paper")
-                # Stage-2 tight IBVS re-centering right above cube (z=12.0 cm -> jaw pad sweet-spot u=315, v=365)
-                await asyncio.sleep(0.45)
-                pkt2 = vision.get_packet()
-                T2 = self.tcp_matrix()
-                if pkt2.visible and pkt2.target_type == "paper" and pkt2.pixel_center and T2 is not None:
-                    u2, v2 = pkt2.pixel_center
-                    dx2 = max(-0.04, min(0.04, (u2 - 315.0) * 0.00022))
-                    dy2 = max(-0.04, min(0.05, (365.0 - v2) * 0.00024))
-                    tx2 = max(-0.18, min(0.18, float(T2[0, 3]) + dx2))
-                    ty2 = max(0.15, min(0.31, float(T2[1, 3]) + dy2))
-                    target_xy = [round(tx2, 3), round(ty2, 3)]
-                    found_vision = True
-                    self.last_paper_3d["pos"] = [target_xy[0], target_xy[1], 0.026]
-                    if math.hypot(dx2, dy2) > 0.005:
-                        ok_h2, q_hover2 = self.kin.solve_ik(
-                            [target_xy[0], target_xy[1], 0.095], approach=approach_down, q_seed=self.q()
-                        )
-                        if ok_h2:
-                            q_hover = q_hover2
-                            await self.move_joints(q_hover, speed=0.40, label="centering_paper", check_clearance=False)
-
-                # Descend to z=0.017 m (jaw tips hover +5 mm cleanly ABOVE tabletop — NEVER presses into the table!)
-                ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.017], approach=approach_down, q_seed=q_hover)
+                # Safe calibrated grasp height z=0.032 m: straddles paper cube equator cleanly WITHOUT hitting the table!
+                ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.032], approach=approach_down, q_seed=q_hover)
             else:
                 ok_g, q_grasp = False, self.q()
 
             if ok_h and ok_g:
-                await self.move_joints(q_grasp, speed=0.32, label="descending_paper", check_clearance=False)
+                await self.move_joints(q_grasp, speed=0.34, label="descending_paper", check_clearance=False)
                 g_res = await self.grasp()
-                # Hold gentle clean pinch (do NOT crush to tick 0) so gripper snaps open cleanly during throw!
-                await asyncio.sleep(0.15)
+                await self.move_joints(q_hover, speed=0.46, label="lifting_paper", check_clearance=False)
+                await asyncio.sleep(0.20)
+                # Verify real in-air grip width (no table stall!) — width_mm > 6 mm in free air confirms real cube held
+                lifted_w = round(self.gripper_open() * GRIPPER_MAX_WIDTH * 1000.0, 1)
+                g_res["lifted_width_mm"] = lifted_w
+                self.holding = lifted_w >= 6.0
                 self.last_paper_3d = {
                     "pos": [target_xy[0], target_xy[1], 0.025],
                     "conf": round(pkt.conf if found_vision else 0.72, 2),
@@ -637,7 +622,6 @@ class VektorArm:
                     "found_by_vision": found_vision,
                     "timestamp": time.time(),
                 }
-                await self.move_joints(q_hover, speed=0.46, label="lifting_paper", check_clearance=False)
             else:
                 # Safe fallback: move to pickup ready so user can tap paper into jaws
                 await self.go_pickup_ready(speed=0.52)
@@ -651,8 +635,8 @@ class VektorArm:
                     "timestamp": time.time(),
                 }
 
-            # Light paper can sit in closed jaws without stalling servo width; confirm loaded & NEVER release
-            self.paper_override = True
+            # Keep paper clamped cleanly (do NOT crush or release) while swinging over the shoulder
+            self.paper_override = bool(self.holding)
             await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=0.56, rear=True)
             return {
                 "ok": True,
