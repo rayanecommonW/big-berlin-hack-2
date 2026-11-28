@@ -71,11 +71,7 @@ def _encode_h264_from_jpegs(jpegs: list[bytes], out_path: Path, fps: float) -> b
     ]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)  # noqa: S603
-        assert proc.stdin is not None
-        for jpg in jpegs:
-            proc.stdin.write(jpg)
-        proc.stdin.close()
-        _, err = proc.communicate(timeout=45)
+        _, err = proc.communicate(input=b"".join(jpegs), timeout=45)
         if proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0:
             return True
         log.warning("ffmpeg H.264 encode failed (%s): %s", proc.returncode, err.decode("utf-8", "replace")[-200:])

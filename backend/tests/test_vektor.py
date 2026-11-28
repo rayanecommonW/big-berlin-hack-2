@@ -133,10 +133,11 @@ def test_voice_intent_routing() -> None:
     assert shoot_empty.mission == "throw_person"
     assert shoot_empty.grab_first is True
 
-    grab_throw = parse_voice_intent("Grab it and throw it at me", is_holding=True)
+    grab_throw = parse_voice_intent("Hey, can you grab the ball for me and throw it at me?", is_holding=True)
     assert grab_throw.kind == "mission"
     assert grab_throw.mission == "throw_person"
     assert grab_throw.grab_first is True
+    assert grab_throw.user_cmd == "high en cloche"
 
     # Everything else is strictly ignored (single-command mode)
     assert parse_voice_intent("Hey look at me", is_holding=False).kind == "ignore"

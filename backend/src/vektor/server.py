@@ -701,6 +701,9 @@ class VektorRuntime:
                     await self.arm.set_gripper(1.0)
                     break
                 elif dec.action == "close_gripper":
+                    if self.mission in ("throw_person", "throw_bin") and self.arm.is_holding_paper:
+                        await asyncio.sleep(0.12)
+                        continue
                     await self.arm.grasp()
                     break
                 elif dec.action == "pickup_ready":

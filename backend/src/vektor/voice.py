@@ -164,6 +164,8 @@ def parse_voice_intent(text: str, *, is_holding: bool = False, default_rear: boo
         return VoiceIntent(kind="ignore", summary="Ignored (only listens for grab & throw)")
 
     wants_flat = any(w in clean for w in ("flat", "fast", "laser", "straight"))
+    # Send the EXACT same clean user_cmd as the "Pick up and throw" button so the 0.8B policy SLM
+    # never gets confused by conversational words like "grab" or "pick" after pickup is already done!
     style_hint = "flat" if wants_flat else "high en cloche"
     reply = random.choice(  # noqa: S311
         (
@@ -174,7 +176,7 @@ def parse_voice_intent(text: str, *, is_holding: bool = False, default_rear: boo
     return VoiceIntent(
         kind="mission",
         mission="throw_person",
-        user_cmd=f"{text.strip()} {style_hint}".strip(),
+        user_cmd=style_hint,
         grab_first=True,
         assume_holding=False,
         rear_mode=default_rear,
