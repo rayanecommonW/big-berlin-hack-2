@@ -292,6 +292,7 @@ class VektorRuntime:
         self.user_cmd = user_cmd.strip()
         self.vision.target_mode = "bin" if mission == "throw_bin" else "face"
         self.locked_frames = 0
+        self.scan_dir = -1 if rear_mode else 1
         self.auto_running = True
         self.emit("mission_start", mission=mission, user_cmd=self.user_cmd, rear_mode=rear_mode, grab_first=grab_first)
         self._auto_task = asyncio.create_task(self._autonomous_loop(grab_first=grab_first), name="vektor-auto")
@@ -317,8 +318,11 @@ class VektorRuntime:
     async def _autonomous_loop(self, grab_first: bool = False) -> None:
         try:
             if grab_first:
+                self.vision.slm_banner = "PHASE 1: IBVS PAPER CUBE PICKUP (7-DoF IK)"
+                self.vision.status_banner = "Scanning desk -> centering jaws -> clamping paper cube..."
                 self.emit("log", level="info", text="Grabbing paper from table before scanning behind table...")
-                await self.arm.grab_paper_from_table(self.vision)
+                grab_res = await self.arm.grab_paper_from_table(self.vision)
+                self.vision.status_banner = f"PAPER GRABBED (w={grab_res['gripper']['width_mm']}mm) -> SWINGING TO REAR VIEW"
             elif self.mission in ("throw_person", "throw_bin", "track_only"):
                 await self.arm.go_scan_pose(
                     pan_deg=self.arm.current_pan_deg(), tilt_deg=0.0, speed=0.62, rear=self.arm.rear_mode
@@ -387,6 +391,16 @@ class VektorRuntime:
                 rec = {**dec.to_dict(), "t": time.time(), "mission": self.mission, "pan_deg": pan_deg, "tilt_deg": tilt_deg}
                 self.decisions.append(rec)
                 self.emit("decision", **rec)
+                self.vision.slm_banner = (
+                    f"DISTIL SLM [{dec.model_name} {dec.latency_ms:.0f}ms]: "
+                    f"{dec.action.upper()} dPan={dec.pan_delta_deg:+d} dTilt={dec.tilt_delta_deg:+d} "
+                    f"style={dec.throw_style} ({dec.status})"
+                )
+                self.vision.status_banner = (
+                    f"LOCK {self.locked_frames}/3 | PAN {pan_deg:+.1f}deg | "
+                    f"GRIP {self.arm.snapshot()['gripper']['width_mm']:.1f}mm | "
+                    f"{'SAFETY SHIELD' if dec.safety_blocked else '100% OFFLINE ON-DEVICE'}"
+                )
 
                 asyncio.create_task(
                     self.ch.record_inference(
@@ -452,9 +466,15 @@ class VektorRuntime:
                     await asyncio.sleep(0.16)
                 elif dec.action == "throw":
                     # Run live 2-POV stereo depth triangulation before throwing so 3D target & distance appear in twin!
+                    self.vision.status_banner = "RUNNING 2-POV ACTIVE STEREO DEPTH TRIANGULATION..."
                     stereo = await self.arm.triangulate_target_2pov(self.vision)
                     if stereo.get("ok"):
                         self.emit("stereo_3d", **stereo)
+                        p = stereo.get("pos", [0, 0, 0])
+                        self.vision.status_banner = (
+                            f"3D STEREO ({stereo.get('method')}): [{p[0]:+.2f},{p[1]:+.2f},{p[2]:+.2f}]m "
+                            f"d={stereo.get('depth_m')}m -> LAUNCHING!"
+                        )
                     dry = dec.throw_style == "fake"
                     res = await self.arm.execute_throw(
                         pan_deg=self.arm.current_pan_deg(), style=dec.throw_style, dry=dry, behind=self.arm.rear_mode

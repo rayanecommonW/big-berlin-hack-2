@@ -25,3 +25,6 @@ distil/*.tar
 # OS / Editor
 .DS_Store
 *.log
+
+# Local recorded POV videos & captures
+recordings/

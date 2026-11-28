@@ -361,16 +361,16 @@ class VektorArm:
             self.activity = "grasping"
             await self.enable()
             try:
-                # Gentle firm pinch (torque 360) so crumpled paper is held cleanly WITHOUT sticking to jaw ridges
-                await self.bus.write_torque_limit({GRIPPER_ID: 360})
+                # Firm clean pinch (torque 520) clamps compact ~22mm sticker cube securely WITHOUT sticking to jaw ridges
+                await self.bus.write_torque_limit({GRIPPER_ID: 520})
                 closed_tick = self._gripper_tick(0.0)
                 await self.bus.write_goals({GRIPPER_ID: closed_tick})
-                await asyncio.sleep(0.75)
+                await asyncio.sleep(0.80)
                 reached = self.gripper_open()
                 self.holding = reached > self.cfg.holding_min_open
                 if self.holding:
                     cur = self.bus.readings[GRIPPER_ID].tick
-                    step = 14 * (1 if closed_tick > cur else -1)
+                    step = 20 * (1 if closed_tick > cur else -1)
                     await self.bus.write_goals({GRIPPER_ID: cur + step})
                 return {
                     "ok": True,
@@ -573,11 +573,11 @@ class VektorArm:
             found_vision = False
             if pkt.visible and pkt.target_type == "paper" and pkt.pixel_center:
                 u, v = pkt.pixel_center
-                # Jaw tips sit around (u=320, v=315); keep damped gain so we NEVER overshoot past the paper
-                dx = max(-0.08, min(0.08, (u - 320.0) * 0.00034))
-                dy = max(-0.07, min(0.08, (315.0 - v) * 0.00034))
+                # Measured serrated jaw pad contact sweet-spot is (u=315, v=365) because camera tilts forward 27.5°!
+                dx = max(-0.08, min(0.08, (u - 315.0) * 0.00032))
+                dy = max(-0.06, min(0.09, (365.0 - v) * 0.00038))
                 tx = max(-0.18, min(0.18, base_xy[0] + dx))
-                ty = max(0.15, min(0.30, base_xy[1] + dy))
+                ty = max(0.15, min(0.31, base_xy[1] + dy))
                 target_xy = [round(tx, 3), round(ty, 3)]
                 found_vision = True
 
@@ -599,16 +599,16 @@ class VektorArm:
 
             if ok_h:
                 await self.move_joints(q_hover, speed=0.50, label="hovering_paper")
-                # Stage-2 tight IBVS re-centering right above the paper (z=12.0 cm -> jaw sweet spot u=320, v=300)
+                # Stage-2 tight IBVS re-centering right above cube (z=12.0 cm -> jaw pad sweet-spot u=315, v=365)
                 await asyncio.sleep(0.45)
                 pkt2 = vision.get_packet()
                 T2 = self.tcp_matrix()
                 if pkt2.visible and pkt2.target_type == "paper" and pkt2.pixel_center and T2 is not None:
                     u2, v2 = pkt2.pixel_center
-                    dx2 = max(-0.035, min(0.035, (u2 - 320.0) * 0.00022))
-                    dy2 = max(-0.035, min(0.035, (300.0 - v2) * 0.00022))
+                    dx2 = max(-0.04, min(0.04, (u2 - 315.0) * 0.00022))
+                    dy2 = max(-0.04, min(0.05, (365.0 - v2) * 0.00024))
                     tx2 = max(-0.18, min(0.18, float(T2[0, 3]) + dx2))
-                    ty2 = max(0.14, min(0.30, float(T2[1, 3]) + dy2))
+                    ty2 = max(0.15, min(0.31, float(T2[1, 3]) + dy2))
                     target_xy = [round(tx2, 3), round(ty2, 3)]
                     found_vision = True
                     self.last_paper_3d["pos"] = [target_xy[0], target_xy[1], 0.026]
@@ -620,8 +620,8 @@ class VektorArm:
                             q_hover = q_hover2
                             await self.move_joints(q_hover, speed=0.40, label="centering_paper", check_clearance=False)
 
-                # Descend LOW to z=0.003 m (jaw tips gently kiss tabletop around the paper center so it cannot slip under!)
-                ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.003], approach=approach_down, q_seed=q_hover)
+                # Descend to z=0.017 m (jaw tips hover +5 mm cleanly ABOVE tabletop — NEVER presses into the table!)
+                ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.017], approach=approach_down, q_seed=q_hover)
             else:
                 ok_g, q_grasp = False, self.q()
 

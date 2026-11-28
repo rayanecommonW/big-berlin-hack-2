@@ -183,11 +183,13 @@ class OfflineVisionEngine:
         self._detector: cv2.FaceDetectorYN | None = None
         self._clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
 
-        # External arm state callbacks
+        # External arm state callbacks & HUD overlays
         self._arm_pan_provider = lambda: 0.0
         self._arm_tilt_provider = lambda: 0.0
         self._arm_rear_provider = lambda: False
         self._arm_tcp_provider = lambda: None
+        self.slm_banner: str = "LOCAL SLM: STANDBY (vektor-policy-0.8b offline)"
+        self.status_banner: str = ""
 
         # Digital twin synthetic target
         self.sim_target_pan_deg: float = 20.0
@@ -253,7 +255,8 @@ class OfflineVisionEngine:
             size = max(0.0, min(1.0, (x2 - x1) / float(w)))
             lms = [(int(f[4 + 2 * k]), int(f[5 + 2 * k])) for k in range(5)]
             out.append(Detection("face", (x1, y1, x2, y2), ox, oy, size, min(0.99, score), lms))
-        out.sort(key=lambda d: d.size * d.conf, reverse=True)
+        # Strongly prioritize closer foreground faces over tiny background faces across the room
+        out.sort(key=lambda d: (d.size ** 1.8) * d.conf, reverse=True)
         return out
 
     def detect_faces(self, bgr: np.ndarray, try_inverted_fallback: bool = True) -> list[Detection]:
@@ -279,43 +282,57 @@ class OfflineVisionEngine:
         return mapped
 
     def detect_paper_blobs(self, bgr: np.ndarray) -> list[Detection]:
-        """Detect crumpled white paper balls on a tabletop (between jaws too) while rejecting cables, shadows & hands."""
+        """Shadow-proof detector for crumpled paper or sticker-wrapped cubes on the desk between the open jaws."""
         h, w = bgr.shape[:2]
-        roi_h = int(h * 0.84)  # include space right between the open gripper jaws
-        roi = bgr[:roi_h]
+        y0, y1 = 40, int(h * 0.85)
+        roi = bgr[y0:y1]
         hsv = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
-        # Mask out pitch-black gripper jaws & cables (keep medium-shaded paper folds inside the detection!)
-        very_dark = cv2.inRange(hsv, (0, 0, 0), (180, 255, 65))
-        dark_halo = cv2.dilate(very_dark, np.ones((7, 7), np.uint8))
-        not_dark = cv2.bitwise_not(dark_halo)
+        # Mask out only the pitch-black gripper jaw blades (V < 38); keeps shadowed paper/sticker cubes visible!
+        jaws = cv2.inRange(hsv, (0, 0, 0), (180, 255, 38))
+        jaws_halo = cv2.dilate(jaws, np.ones((11, 11), np.uint8))
 
-        # Crumpled white paper (lit + lightly shadowed halves): low saturation + internal fold edges
-        light = cv2.inRange(hsv, (0, 0, 100), (180, 38, 255))
+        # CLAHE + Canny edge density highlights compact textured objects (crinkles + sticker strips) even inside shadows,
+        # while smooth white desk and flat shadow interiors stay near zero.
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        edges = cv2.Canny(gray, 28, 95)
-        edges = cv2.dilate(edges, np.ones((5, 5), np.uint8))
-        mask = cv2.bitwise_and(cv2.bitwise_and(light, edges), not_dark)
+        clahe_gray = self._clahe.apply(gray)
+        edges = cv2.Canny(clahe_gray, 42, 125)
+        edges = cv2.bitwise_and(edges, cv2.bitwise_not(jaws_halo))
+        density = cv2.blur((edges > 0).astype(np.float32), (25, 25))
+
+        mask = ((density > 0.105) & (jaws_halo == 0)).astype(np.uint8) * 255
+        # Focus on the reachable tabletop corridor in front of the jaws (ignore sleeve/body on far left & cables on right)
+        mask[:, : int(w * 0.24)] = 0
+        mask[:, int(w * 0.88) :] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out: list[Detection] = []
-        min_area = 0.0025 * w * h
-        max_area = 0.16 * w * h
+        min_area = 0.0028 * w * h
+        max_area = 0.14 * w * h
         for c in contours:
             area = cv2.contourArea(c)
             if not (min_area <= area <= max_area):
                 continue
             x, y, bw, bh = cv2.boundingRect(c)
-            if bw > 0.40 * w or bh > 0.40 * h:
+            if bw > 0.36 * w or bh > 0.36 * h:
                 continue
+            aspect = bh / max(1.0, float(bw))
+            if not (0.45 <= aspect <= 2.2):
+                continue
+            gy = y + y0
             cx = x + bw * 0.5
-            cy = y + bh * 0.5
+            cy = gy + bh * 0.5
             ox = max(-1.0, min(1.0, (cx - w * 0.5) / (w * 0.5)))
             oy = max(-1.0, min(1.0, (cy - h * 0.5) / (h * 0.5)))
             size = max(0.0, min(1.0, bw / float(w)))
-            conf = min(0.95, 0.62 + 0.32 * (area / max(1.0, float(bw * bh))))
-            out.append(Detection("paper", (x, y, x + bw, y + bh), ox, oy, size, conf))
-        out.sort(key=lambda d: d.size * d.conf, reverse=True)
+            mean_d = float(density[y : y + bh, x : x + bw].mean())
+            conf = min(0.96, 0.58 + mean_d * 1.9)
+            out.append(Detection("paper", (x, gy, x + bw, gy + bh), ox, oy, size, conf))
+        # Prefer compact objects closest to the jaw sweet-spot (u=315, v=345)
+        out.sort(
+            key=lambda d: d.conf / (1.0 + math.hypot((d.box[0] + d.box[2]) * 0.5 - 315.0, (d.box[1] + d.box[3]) * 0.5 - 345.0) / 180.0),
+            reverse=True,
+        )
         return out
 
     def detect_bins(self, bgr: np.ndarray) -> list[Detection]:
@@ -462,6 +479,19 @@ class OfflineVisionEngine:
         view_tag = "REAR 180-UPRIGHT" if flipped_180 else "FRONT"
         hud_txt = f"VEKTOR VISION [{view_tag}] MODE:{self.target_mode.upper()} {fps:.1f}FPS {inf_ms:.1f}ms"
         cv2.putText(out, hud_txt, (10, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 232, 245), 1, cv2.LINE_AA)
+
+        # Bottom translucent HUD strip showing live local Distil Labs SLM decision & 3D stereo telemetry
+        if self.slm_banner or self.status_banner:
+            bar_h = 44 if self.status_banner else 24
+            overlay = out.copy()
+            cv2.rectangle(overlay, (0, h - bar_h), (w, h), (10, 13, 19), -1)
+            cv2.addWeighted(overlay, 0.78, out, 0.22, 0.0, out)
+            if self.slm_banner:
+                col_slm = (22, 115, 249) if "THROW" in self.slm_banner else (129, 185, 16)
+                y_slm = h - 25 if self.status_banner else h - 7
+                cv2.putText(out, self.slm_banner[:82], (10, y_slm), cv2.FONT_HERSHEY_SIMPLEX, 0.41, col_slm, 1, cv2.LINE_AA)
+            if self.status_banner:
+                cv2.putText(out, self.status_banner[:84], (10, h - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (212, 182, 6), 1, cv2.LINE_AA)
         return out
 
     def _run_loop(self) -> None:
