@@ -61,11 +61,11 @@ THROW_END_DEG = [-18.0, -16.0, 6.0, 0.0, 6.0, 0.0]  # j2..j7
 THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0.082}
 
 # Over-the-shoulder BACKWARD catapult throw (-Y, behind the table toward Rayane/crowd, min_z=0.123 m)
-# Wide 63 cm 1000-torque whip arc + 95..145 ms release timing so 1000-torque gripper snaps wide open
-# right at peak upward-backward "en cloche" (+35°..+52°) catapult velocity!
+# Wide 63 cm 1000-torque whip arc + earlier release timing (52..98 ms) so 1000-torque gripper snaps wide open
+# right on the steep upward-backward "en cloche" (+45°..+60°) rainbow arc!
 BACK_WINDUP_DEG = [-12.0, -4.0, 26.0, 0.0, 20.0, 0.0]  # j2..j7 (cocked forward, clears laptop >12 cm)
 BACK_END_DEG = [-56.0, -56.0, -48.0, 0.0, -44.0, 0.0]  # j2..j7 (full-power high catapult whip over base)
-BACK_RELEASE_TIMING = {"high": 0.095, "normal": 0.120, "flat": 0.145, "fake": 0.120}
+BACK_RELEASE_TIMING = {"high": 0.052, "normal": 0.068, "flat": 0.098, "fake": 0.068}
 
 
 class VektorArm:
