@@ -65,7 +65,7 @@ THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0
 # right on the steep upward-backward "en cloche" (+45°..+60°) rainbow arc!
 BACK_WINDUP_DEG = [-12.0, -4.0, 26.0, 0.0, 20.0, 0.0]  # j2..j7 (cocked forward, clears laptop >12 cm)
 BACK_END_DEG = [-56.0, -56.0, -48.0, 0.0, -44.0, 0.0]  # j2..j7 (full-power high catapult whip over base)
-BACK_RELEASE_TIMING = {"high": 0.062, "normal": 0.074, "flat": 0.090, "fake": 0.074}
+BACK_RELEASE_TIMING = {"high": 0.104, "normal": 0.122, "flat": 0.148, "fake": 0.122}
 
 
 class VektorArm:

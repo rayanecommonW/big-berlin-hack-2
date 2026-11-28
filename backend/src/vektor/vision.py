@@ -214,7 +214,7 @@ class OfflineVisionEngine:
             str(self.cfg.yunet_model),
             "",
             (width, height),
-            score_threshold=0.38,
+            score_threshold=0.50,
             nms_threshold=0.3,
             top_k=6,
         )
@@ -566,6 +566,9 @@ class OfflineVisionEngine:
                     frame, dets = self._render_sim_frame()
                 inf_ms = (time.monotonic() - t0) * 1000.0
 
+                # Filter out low-confidence (<50%) detections so imprecise noise never reaches HUD or 3D simulation
+                dets = [d for d in dets if d.conf >= 0.50]
+
                 matching = [d for d in dets if d.target_type == self.target_mode]
                 primary = matching[0] if matching else (dets[0] if dets else None)
                 depth_m = None
@@ -573,32 +576,54 @@ class OfflineVisionEngine:
                 paper_pos_3d = None
                 paper_conf = 0.0
                 px_center: list[float] = []
-                if primary is not None:
-                    x1, y1, x2, y2 = primary.box
-                    px_center = [round((x1 + x2) * 0.5, 1), round((y1 + y2) * 0.5, 1)]
-                    depth_m, pos_3d = self._estimate_3d_pinhole(primary, frame.shape[1], frame.shape[0], flipped)
+                T_tool = self._arm_tcp_provider()
+                det_dicts: list[dict] = []
 
-                paper_dets = [d for d in dets if d.target_type == "paper"]
-                if paper_dets:
-                    T_tool = self._arm_tcp_provider()
-                    if T_tool is not None:
-                        px1, py1, px2, py2 = paper_dets[0].box
-                        pt_tbl = pixel_to_table_point(
-                            (px1 + px2) * 0.5,
-                            (py1 + py2) * 0.5,
-                            frame.shape[1],
-                            frame.shape[0],
-                            T_tool,
-                            table_z=0.024,
-                            flipped_180=flipped,
-                        )
-                        if pt_tbl is not None:
-                            paper_pos_3d = [
-                                round(max(-0.28, min(0.28, float(pt_tbl[0]))), 3),
-                                round(max(0.12, min(0.38, float(pt_tbl[1]))), 3),
-                                0.026,
-                            ]
-                            paper_conf = round(paper_dets[0].conf, 3)
+                for d in dets[:6]:
+                    d_depth: float | None = None
+                    d_pos3d: list[float] | None = None
+                    if d.target_type == "paper":
+                        if T_tool is not None:
+                            px1, py1, px2, py2 = d.box
+                            pt_tbl = pixel_to_table_point(
+                                (px1 + px2) * 0.5,
+                                (py1 + py2) * 0.5,
+                                frame.shape[1],
+                                frame.shape[0],
+                                T_tool,
+                                table_z=0.024,
+                                flipped_180=flipped,
+                            )
+                            if pt_tbl is not None:
+                                d_pos3d = [
+                                    round(max(-0.28, min(0.28, float(pt_tbl[0]))), 3),
+                                    round(max(0.12, min(0.38, float(pt_tbl[1]))), 3),
+                                    0.026,
+                                ]
+                                d_depth = round(float(np.linalg.norm(pt_tbl - T_tool[:3, 3])), 2)
+                                if paper_pos_3d is None:
+                                    paper_pos_3d = d_pos3d
+                                    paper_conf = round(d.conf, 3)
+                    else:
+                        d_depth, d_pos3d = self._estimate_3d_pinhole(d, frame.shape[1], frame.shape[0], flipped)
+
+                    if d is primary:
+                        x1, y1, x2, y2 = d.box
+                        px_center = [round((x1 + x2) * 0.5, 1), round((y1 + y2) * 0.5, 1)]
+                        depth_m, pos_3d = d_depth, d_pos3d
+
+                    det_dicts.append(
+                        {
+                            "type": d.target_type,
+                            "box": list(d.box),
+                            "offset_x": round(d.offset_x, 3),
+                            "offset_y": round(d.offset_y, 3),
+                            "size": round(d.size, 3),
+                            "conf": round(d.conf, 3),
+                            "depth_m": d_depth,
+                            "world_pos_3d": d_pos3d,
+                        }
+                    )
 
                 fps_count += 1
                 now = time.monotonic()
@@ -631,17 +656,7 @@ class OfflineVisionEngine:
                     source=source,
                     seq=seq,
                     stamp=now,
-                    all_detections=[
-                        {
-                            "type": d.target_type,
-                            "box": list(d.box),
-                            "offset_x": round(d.offset_x, 3),
-                            "offset_y": round(d.offset_y, 3),
-                            "size": round(d.size, 3),
-                            "conf": round(d.conf, 3),
-                        }
-                        for d in dets[:5]
-                    ],
+                    all_detections=det_dicts,
                 )
                 with self._lock:
                     self.packet = pkt

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import URDFLoader, { type URDFJoint, type URDFRobot } from 'urdf-loader';
-import type { RobotSnapshot } from '../types';
+import type { RobotSnapshot, WorldFace } from '../types';
 
 interface Props {
   snapshot: RobotSnapshot | null;
@@ -12,6 +12,19 @@ interface Props {
 }
 
 const GRIPPER_JOINT = 'rev_motor_08';
+const MAX_FACES = 4;
+const MIN_CONF = 0.5;
+
+interface FaceSlotVisual {
+  group: THREE.Group;
+  headMat: THREE.MeshStandardMaterial;
+  wireMat: THREE.LineBasicMaterial;
+  dropLine: THREE.Line;
+  floorRing: THREE.Mesh;
+  floorMat: THREE.MeshBasicMaterial;
+  smoothPos: THREE.Vector3;
+  initialized: boolean;
+}
 
 export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -41,18 +54,17 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     scene.background = new THREE.Color(0xffffff);
 
     const camera = new THREE.PerspectiveCamera(34, 1, 0.02, 25);
-    camera.position.set(1.06, 0.68, 1.14);
+    camera.position.set(1.06, 0.72, 1.16);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.target.set(0.06, 0.22, 0.14);
+    controls.target.set(0.02, 0.22, 0.16);
     controls.minDistance = 0.3;
-    controls.maxDistance = 5.0;
+    controls.maxDistance = 5.2;
     controls.maxPolarAngle = Math.PI * 0.49;
 
-    const hemi = new THREE.HemisphereLight(0xffffff, 0xd9d9d9, 1.15);
-    scene.add(hemi);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xd9d9d9, 1.15));
 
     const key = new THREE.DirectionalLight(0xffffff, 1.55);
     key.position.set(1.6, 2.8, 1.4);
@@ -65,7 +77,6 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     fill.position.set(-1.6, 1.1, -1.2);
     scene.add(fill);
 
-    // Pure white seamless cyclorama floor
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(3.2, 72),
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.96, metalness: 0.0 }),
@@ -74,7 +85,7 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const grid = new THREE.GridHelper(3.2, 32, 0xe5e5e5, 0xf2f2f2);
+    const grid = new THREE.GridHelper(3.4, 34, 0xe5e5e5, 0xf2f2f2);
     grid.position.y = 0.001;
     scene.add(grid);
 
@@ -82,52 +93,51 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     world.rotation.x = -Math.PI / 2;
     scene.add(world);
 
-    // Subtle desk outline (+Y in robot coordinates)
+    // Desk outline (+Y side)
     const deskBorder = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(0.92, 0.58, 0.012)),
-      new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2 }),
+      new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22 }),
     );
     deskBorder.position.set(0, 0.24, -0.006);
     world.add(deskBorder);
 
-    // Hairline distance arcs behind the table
+    // Range arcs behind the table (-Y)
     for (const [radius, opacity] of [
       [0.65, 0.22],
       [1.25, 0.14],
     ] as const) {
-      const arcGeo = new THREE.RingGeometry(radius, radius + 0.003, 64, 1, -Math.PI * 0.9, Math.PI * 0.8);
-      const arcMat = new THREE.MeshBasicMaterial({
-        color: 0x000000,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity,
-      });
-      const arc = new THREE.Mesh(arcGeo, arcMat);
+      const arc = new THREE.Mesh(
+        new THREE.RingGeometry(radius, radius + 0.003, 64, 1, -Math.PI * 0.9, Math.PI * 0.8),
+        new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide, transparent: true, opacity }),
+      );
       arc.position.z = 0.002;
       world.add(arc);
     }
 
-    const trailGeo = new THREE.BufferGeometry();
-    const trailMat = new THREE.LineBasicMaterial({ color: 0x777777, transparent: true, opacity: 0.45 });
-    const trailLine = new THREE.Line(trailGeo, trailMat);
+    const trailLine = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: 0x777777, transparent: true, opacity: 0.45 }),
+    );
     world.add(trailLine);
     trailLineRef.current = trailLine;
 
-    const planGeo = new THREE.BufferGeometry();
-    const planMat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.85 });
-    const planLine = new THREE.Line(planGeo, planMat);
+    const planLine = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.85 }),
+    );
     world.add(planLine);
     planLineRef.current = planLine;
 
     const camSightGeo = new THREE.BufferGeometry();
-    const camSightMat = new THREE.LineBasicMaterial({ color: 0x999999, transparent: true, opacity: 0.35 });
-    const camSightLine = new THREE.Line(camSightGeo, camSightMat);
+    const camSightLine = new THREE.Line(
+      camSightGeo,
+      new THREE.LineBasicMaterial({ color: 0x999999, transparent: true, opacity: 0.35 }),
+    );
     camSightLine.visible = false;
     world.add(camSightLine);
 
     const predVecGeo = new THREE.BufferGeometry();
-    const predVecMat = new THREE.LineBasicMaterial({ color: 0x000000 });
-    const predVecLine = new THREE.Line(predVecGeo, predVecMat);
+    const predVecLine = new THREE.Line(predVecGeo, new THREE.LineBasicMaterial({ color: 0x000000 }));
     predVecLine.visible = false;
     world.add(predVecLine);
 
@@ -138,65 +148,100 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     predOrb.visible = false;
     world.add(predOrb);
 
-    // 3D paper cube
+    // 3D Paper Cube (simultaneous with multiple faces, shows live OR last-known table position!)
     const paperGroup = new THREE.Group();
     paperGroup.visible = false;
     world.add(paperGroup);
 
-    const paperMesh = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.026, 0),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0, flatShading: true }),
-    );
+    const paperMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.0,
+      flatShading: true,
+      transparent: true,
+      opacity: 1.0,
+    });
+    const paperMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.026, 0), paperMat);
     paperMesh.castShadow = true;
     paperGroup.add(paperMesh);
 
+    const paperCreaseMat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 1.0 });
     paperGroup.add(
-      new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.027, 0)),
-        new THREE.LineBasicMaterial({ color: 0x000000 }),
-      ),
+      new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.027, 0)), paperCreaseMat),
     );
 
-    const paperRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.04, 0.044, 32),
-      new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide, transparent: true, opacity: 0.55 }),
-    );
+    const paperRingMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const paperRing = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.045, 32), paperRingMat);
     paperRing.visible = false;
     world.add(paperRing);
 
-    // 3D face target, parabolic throw arc, and 2-POV stereo rays
-    const targetGroup = new THREE.Group();
-    targetGroup.visible = false;
-    world.add(targetGroup);
-
-    const headMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.08, 28, 22),
-      new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.45, metalness: 0.08 }),
-    );
-    headMesh.castShadow = true;
-    targetGroup.add(headMesh);
-
+    // Pool of up to 4 simultaneous 3D face avatars (live + remembered last positions, >= 50% conf only)
+    const faceSlots: FaceSlotVisual[] = [];
+    const sphereGeo = new THREE.SphereGeometry(0.078, 24, 18);
+    const wireGeo = new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.086, 1));
+    const eyeGeo = new THREE.SphereGeometry(0.011, 10, 10);
     const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.011, 12, 12), eyeMat);
-    leftEye.position.set(-0.026, 0.073, 0.014);
-    const rightEye = new THREE.Mesh(new THREE.SphereGeometry(0.011, 12, 12), eyeMat);
-    rightEye.position.set(0.026, 0.073, 0.014);
-    targetGroup.add(leftEye, rightEye);
 
-    const dropGeo = new THREE.BufferGeometry();
-    const dropLine = new THREE.Line(
-      dropGeo,
-      new THREE.LineBasicMaterial({ color: 0x888888, transparent: true, opacity: 0.45 }),
-    );
-    dropLine.visible = false;
-    world.add(dropLine);
+    for (let i = 0; i < MAX_FACES; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
 
-    const floorMarker = new THREE.Mesh(
-      new THREE.RingGeometry(0.086, 0.094, 36),
-      new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide, transparent: true, opacity: 0.45 }),
-    );
-    floorMarker.visible = false;
-    world.add(floorMarker);
+      const headMat = new THREE.MeshStandardMaterial({
+        color: 0x111111,
+        roughness: 0.45,
+        metalness: 0.08,
+        transparent: true,
+        opacity: 1.0,
+      });
+      const head = new THREE.Mesh(sphereGeo, headMat);
+      head.castShadow = true;
+      group.add(head);
+
+      const wireMat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 });
+      const wire = new THREE.LineSegments(wireGeo, wireMat);
+      group.add(wire);
+
+      const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
+      leftEye.position.set(-0.025, 0.071, 0.014);
+      const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
+      rightEye.position.set(0.025, 0.071, 0.014);
+      group.add(leftEye, rightEye);
+
+      world.add(group);
+
+      const dropLine = new THREE.Line(
+        new THREE.BufferGeometry(),
+        new THREE.LineBasicMaterial({ color: 0x666666, transparent: true, opacity: 0.4 }),
+      );
+      dropLine.visible = false;
+      world.add(dropLine);
+
+      const floorMat = new THREE.MeshBasicMaterial({
+        color: 0x000000,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.5,
+      });
+      const floorRing = new THREE.Mesh(new THREE.RingGeometry(0.082, 0.09, 36), floorMat);
+      floorRing.visible = false;
+      world.add(floorRing);
+
+      faceSlots.push({
+        group,
+        headMat,
+        wireMat,
+        dropLine,
+        floorRing,
+        floorMat,
+        smoothPos: new THREE.Vector3(),
+        initialized: false,
+      });
+    }
 
     const ballisticGeo = new THREE.BufferGeometry();
     const ballisticLine = new THREE.Line(ballisticGeo, new THREE.LineBasicMaterial({ color: 0x000000 }));
@@ -218,16 +263,14 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     stereoRays.visible = false;
     world.add(stereoRays);
 
-    const smoothTargetPos = new THREE.Vector3();
-    let hasSmoothTarget = false;
-
+    // Load 7-DoF arm URDF in clean black & white industrial materials
     const manager = new THREE.LoadingManager();
     const stl = new STLLoader(manager);
     const loader = new URDFLoader(manager);
 
     const matLink = new THREE.MeshStandardMaterial({ color: 0xefefef, roughness: 0.45, metalness: 0.12 });
     const matServo = new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.55, metalness: 0.14 });
-    const matGripper = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.48, metalness: 0.16 });
+    const matGripper = new THREE.MeshStandardMaterial({ color: 0x2c2c2c, roughness: 0.48, metalness: 0.16 });
     const matJaw = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.5, metalness: 0.1 });
 
     manager.onProgress = (_url, loaded, total) => {
@@ -312,24 +355,129 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
         }
       }
 
+      // Collect all >= 50% confidence faces/targets (live + remembered last positions)
+      const validFaces: WorldFace[] = (snap?.world_faces ?? []).filter((f) => f.conf >= MIN_CONF);
+      if (validFaces.length === 0 && snap?.target_3d?.pos && (snap.target_3d.conf ?? 0.9) >= MIN_CONF) {
+        const t3 = snap.target_3d;
+        if (!t3.timestamp || nowSec - t3.timestamp < 90) {
+          validFaces.push({
+            id: 'primary',
+            target_type: t3.target_type ?? 'face',
+            pos: t3.pos,
+            conf: t3.conf ?? 0.9,
+            depth_m: t3.depth_m,
+            method: t3.method,
+            live: !t3.timestamp || nowSec - t3.timestamp < 1.5,
+            primary: true,
+            age_s: t3.timestamp ? Math.max(0, nowSec - t3.timestamp) : 0,
+            timestamp: t3.timestamp ?? nowSec,
+            pov1_cam: t3.pov1_cam,
+            pov2_cam: t3.pov2_cam,
+          });
+        }
+      }
+
+      let primaryFacePos: THREE.Vector3 | null = null;
+      let stereoSource: WorldFace | null = null;
+
+      for (let i = 0; i < MAX_FACES; i++) {
+        const slot = faceSlots[i];
+        const f = validFaces[i];
+        if (!f) {
+          slot.group.visible = false;
+          slot.dropLine.visible = false;
+          slot.floorRing.visible = false;
+          slot.initialized = false;
+          continue;
+        }
+        const target = new THREE.Vector3(f.pos[0], f.pos[1], Math.max(0.12, f.pos[2]));
+        if (!slot.initialized) {
+          slot.smoothPos.copy(target);
+          slot.initialized = true;
+        } else {
+          slot.smoothPos.lerp(target, 0.25);
+        }
+
+        // Solid jet-black for primary live face; sleek translucent wireframe ghost for secondary or remembered faces
+        slot.headMat.opacity = f.live ? (f.primary ? 0.96 : 0.72) : 0.32;
+        slot.wireMat.opacity = f.live ? 0.25 : 0.65;
+        slot.floorMat.opacity = f.live ? 0.55 : 0.25;
+
+        slot.group.visible = true;
+        slot.group.position.copy(slot.smoothPos);
+        slot.group.rotation.set(0, 0, -Math.atan2(-slot.smoothPos.x, -slot.smoothPos.y));
+
+        slot.dropLine.visible = true;
+        slot.dropLine.geometry.setFromPoints([
+          new THREE.Vector3(slot.smoothPos.x, slot.smoothPos.y, 0.005),
+          slot.smoothPos.clone(),
+        ]);
+        slot.floorRing.visible = true;
+        slot.floorRing.position.set(slot.smoothPos.x, slot.smoothPos.y, 0.005);
+
+        if (f.primary || primaryFacePos === null) {
+          primaryFacePos = slot.smoothPos.clone();
+        }
+        if (f.pov1_cam && f.pov2_cam) {
+          stereoSource = f;
+        }
+      }
+
+      // Parabolic ballistic throw arc to primary face
+      if (primaryFacePos && snap?.ee?.pos) {
+        const p0 = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
+        const mid = p0.clone().lerp(primaryFacePos, 0.5);
+        mid.z = Math.max(p0.z, primaryFacePos.z) + Math.min(0.55, 0.2 + p0.distanceTo(primaryFacePos) * 0.18);
+        ballisticGeo.setFromPoints(new THREE.QuadraticBezierCurve3(p0, mid, primaryFacePos).getPoints(28));
+        ballisticLine.visible = true;
+      } else {
+        ballisticLine.visible = false;
+      }
+
+      // 2-POV stereo rays if active on primary face
+      if (stereoSource && stereoSource.pov1_cam && stereoSource.pov2_cam && primaryFacePos) {
+        const c1 = new THREE.Vector3(...stereoSource.pov1_cam);
+        const c2 = new THREE.Vector3(...stereoSource.pov2_cam);
+        pov1Dot.position.copy(c1);
+        pov2Dot.position.copy(c2);
+        pov1Dot.visible = true;
+        pov2Dot.visible = true;
+        stereoRayGeo.setFromPoints([c1, primaryFacePos, c2, primaryFacePos]);
+        stereoRays.visible = true;
+      } else {
+        pov1Dot.visible = false;
+        pov2Dot.visible = false;
+        stereoRays.visible = false;
+      }
+
+      // 3D Paper Cube (strictly >= 50% conf when on table, or held/thrown)
       const p3d = snap?.paper_3d;
       const holdingPaper = Boolean(snap?.gripper.holding);
+      const paperConfOk = (p3d?.conf ?? 0.9) >= MIN_CONF;
       if (holdingPaper && snap?.ee?.pos) {
+        paperMat.opacity = 1.0;
+        paperCreaseMat.opacity = 1.0;
         paperGroup.visible = true;
         paperGroup.position.set(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
         paperGroup.rotation.set(nowMs * 0.001, nowMs * 0.0014, 0);
         paperRing.visible = false;
-      } else if (p3d?.pos && (!p3d.timestamp || nowSec - p3d.timestamp < 30)) {
+      } else if (p3d?.pos && paperConfOk && (!p3d.timestamp || nowSec - p3d.timestamp < 90)) {
         if (p3d.state === 'thrown' && p3d.timestamp && nowSec - p3d.timestamp < 1.3 && snap?.ee?.pos) {
           const frac = Math.min(1, (nowSec - p3d.timestamp) / 1.1);
           const p0 = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
-          const dest = hasSmoothTarget ? smoothTargetPos.clone() : new THREE.Vector3(0, -1.3, 0.35);
+          const dest = primaryFacePos ? primaryFacePos.clone() : new THREE.Vector3(0, -1.3, 0.35);
           const mid = p0.clone().lerp(dest, 0.5);
           mid.z = Math.max(p0.z, dest.z) + 0.45;
+          paperMat.opacity = 1.0;
+          paperCreaseMat.opacity = 1.0;
           paperGroup.position.copy(new THREE.QuadraticBezierCurve3(p0, mid, dest).getPoint(frac));
           paperGroup.visible = true;
           paperRing.visible = false;
         } else if (p3d.state === 'on_table') {
+          const isLive = p3d.live !== false && (!p3d.timestamp || nowSec - p3d.timestamp < 2.0);
+          paperMat.opacity = isLive ? 1.0 : 0.45;
+          paperCreaseMat.opacity = isLive ? 1.0 : 0.65;
+          paperRingMat.opacity = isLive ? 0.65 : 0.3;
           paperGroup.visible = true;
           paperGroup.position.set(p3d.pos[0], p3d.pos[1], Math.max(0.026, p3d.pos[2]));
           paperRing.visible = true;
@@ -343,11 +491,12 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
         paperRing.visible = false;
       }
 
+      // Local SLM predicted next move ghost vector
       const pm = snap?.predicted_move;
       const pmFresh = Boolean(pm?.next_tcp && (!pm.timestamp || nowSec - pm.timestamp < 6.0));
       if (pmFresh && pm && snap?.ee?.pos) {
-        const curTcp = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
-        const nxtTcp = new THREE.Vector3(pm.next_tcp[0], pm.next_tcp[1], pm.next_tcp[2]);
+        const curTcp = new THREE.Vector3(...snap.ee.pos);
+        const nxtTcp = new THREE.Vector3(...pm.next_tcp);
         predVecGeo.setFromPoints([curTcp, nxtTcp]);
         predVecLine.visible = true;
         predOrb.position.copy(nxtTcp);
@@ -355,64 +504,6 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
       } else {
         predVecLine.visible = false;
         predOrb.visible = false;
-      }
-
-      const t3d = snap?.target_3d;
-      const fresh = Boolean(t3d?.pos && (!t3d.timestamp || nowSec - t3d.timestamp < 20));
-      if (fresh && t3d?.pos) {
-        const rawTarget = new THREE.Vector3(t3d.pos[0], t3d.pos[1], Math.max(0.12, t3d.pos[2]));
-        if (!hasSmoothTarget) {
-          smoothTargetPos.copy(rawTarget);
-          hasSmoothTarget = true;
-        } else {
-          smoothTargetPos.lerp(rawTarget, 0.22);
-        }
-        targetGroup.visible = true;
-        targetGroup.position.copy(smoothTargetPos);
-        targetGroup.rotation.set(0, 0, -Math.atan2(-smoothTargetPos.x, -smoothTargetPos.y));
-
-        dropLine.visible = true;
-        dropGeo.setFromPoints([
-          new THREE.Vector3(smoothTargetPos.x, smoothTargetPos.y, 0.005),
-          smoothTargetPos.clone(),
-        ]);
-        floorMarker.visible = true;
-        floorMarker.position.set(smoothTargetPos.x, smoothTargetPos.y, 0.005);
-
-        if (snap?.ee?.pos) {
-          const p0 = new THREE.Vector3(snap.ee.pos[0], snap.ee.pos[1], snap.ee.pos[2]);
-          const p2 = smoothTargetPos.clone();
-          const mid = p0.clone().lerp(p2, 0.5);
-          mid.z = Math.max(p0.z, p2.z) + Math.min(0.55, 0.2 + p0.distanceTo(p2) * 0.18);
-          ballisticGeo.setFromPoints(new THREE.QuadraticBezierCurve3(p0, mid, p2).getPoints(28));
-          ballisticLine.visible = true;
-        } else {
-          ballisticLine.visible = false;
-        }
-
-        if (t3d.pov1_cam && t3d.pov2_cam) {
-          const c1 = new THREE.Vector3(t3d.pov1_cam[0], t3d.pov1_cam[1], t3d.pov1_cam[2]);
-          const c2 = new THREE.Vector3(t3d.pov2_cam[0], t3d.pov2_cam[1], t3d.pov2_cam[2]);
-          pov1Dot.position.copy(c1);
-          pov2Dot.position.copy(c2);
-          pov1Dot.visible = true;
-          pov2Dot.visible = true;
-          stereoRayGeo.setFromPoints([c1, smoothTargetPos.clone(), c2, smoothTargetPos.clone()]);
-          stereoRays.visible = true;
-        } else {
-          pov1Dot.visible = false;
-          pov2Dot.visible = false;
-          stereoRays.visible = false;
-        }
-      } else {
-        targetGroup.visible = false;
-        dropLine.visible = false;
-        floorMarker.visible = false;
-        ballisticLine.visible = false;
-        pov1Dot.visible = false;
-        pov2Dot.visible = false;
-        stereoRays.visible = false;
-        hasSmoothTarget = false;
       }
 
       controls.update();
@@ -440,6 +531,11 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     line.geometry.setFromPoints(planPath.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
   }, [planPath]);
 
+  const facesCount = (snapshot?.world_faces ?? []).filter((f) => f.conf >= MIN_CONF).length;
+  const hasPaper =
+    Boolean(snapshot?.gripper.holding) ||
+    Boolean(snapshot?.paper_3d?.pos && (snapshot.paper_3d.conf ?? 0.9) >= MIN_CONF);
+
   const poseLabel = snapshot?.folded_rest
     ? 'Parked'
     : snapshot?.activity && snapshot.activity !== 'idle'
@@ -448,20 +544,20 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
 
   return (
     <div className="twin-wrap" ref={hostRef}>
-      {loadedPct < 100 && !loadErr && <div className="stage-notice">Loading meshes {loadedPct}%</div>}
-      {loadErr && <div className="stage-notice">{loadErr}</div>}
-
       <div className="stage-meta">
         <span>
           <strong>{poseLabel}</strong>
         </span>
         <span>
-          Pan {snapshot ? `${snapshot.pan_deg >= 0 ? '+' : ''}${snapshot.pan_deg.toFixed(1)}°` : '--'}
+          {facesCount === 0 ? '0 faces' : facesCount === 1 ? '1 face' : `${facesCount} faces`}
+          {hasPaper ? ' + paper' : ''}
         </span>
         <span>
-          Tilt {snapshot ? `${snapshot.tilt_deg >= 0 ? '+' : ''}${snapshot.tilt_deg.toFixed(1)}°` : '--'}
+          Pan {snapshot ? `${snapshot.pan_deg >= 0 ? '+' : ''}${snapshot.pan_deg.toFixed(0)}°` : '--'}
         </span>
-        <span>Grip {snapshot ? `${snapshot.gripper.width_mm.toFixed(1)} mm` : '--'}</span>
+        <span>Grip {snapshot ? `${snapshot.gripper.width_mm.toFixed(0)}mm` : '--'}</span>
+        {loadedPct < 100 && !loadErr && <span>Loading {loadedPct}%</span>}
+        {loadErr && <strong>{loadErr}</strong>}
       </div>
     </div>
   );

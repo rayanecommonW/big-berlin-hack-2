@@ -21,6 +21,8 @@ export interface VisionDetection {
   offset_y: number;
   size: number;
   conf: number;
+  depth_m?: number | null;
+  world_pos_3d?: [number, number, number] | null;
 }
 
 export interface VisionTelemetry {
@@ -53,11 +55,27 @@ export interface Target3D {
   timestamp?: number;
 }
 
+export interface WorldFace {
+  id: string;
+  target_type: string;
+  pos: [number, number, number];
+  conf: number;
+  depth_m?: number | null;
+  method?: string;
+  live: boolean;
+  primary: boolean;
+  age_s: number;
+  timestamp: number;
+  pov1_cam?: [number, number, number];
+  pov2_cam?: [number, number, number];
+}
+
 export interface Paper3D {
   pos: [number, number, number];
   conf?: number;
   state: 'on_table' | 'in_gripper' | 'thrown';
   found_by_vision?: boolean;
+  live?: boolean;
   timestamp?: number;
 }
 
@@ -113,6 +131,7 @@ export interface RobotSnapshot {
     approach: [number, number, number];
   } | null;
   target_3d?: Target3D | null;
+  world_faces?: WorldFace[];
   paper_3d?: Paper3D | null;
   predicted_move?: PredictedMove | null;
   health: {

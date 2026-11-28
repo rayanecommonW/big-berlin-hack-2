@@ -124,6 +124,10 @@ class VektorRuntime:
         self.locked_frames = 0
         self._auto_task: asyncio.Task | None = None
         self._bg_tasks: list[asyncio.Task] = []
+        # Persistent 3D world memory (multiple faces + last-known paper, strictly >= 50% conf)
+        self.world_faces: list[dict[str, Any]] = []
+        self.next_face_id: int = 1
+        self.last_paper_seen: dict[str, Any] | None = None
 
         self.arm.on_plan = lambda pts: self.emit("plan", path=pts)
 
@@ -190,12 +194,117 @@ class VektorRuntime:
         await self.slm.close()
         await self.ch.close()
 
+    def _update_world_memory(self, pkt: Any) -> list[dict[str, Any]]:
+        """Track up to 4 faces/bins (>= 50% confidence) and remember their last known 3D positions for 90 s."""
+        now = time.time()
+        # Expire stale targets older than 90s and mark existing ones non-live until matched on this frame
+        self.world_faces = [f for f in self.world_faces if now - f["timestamp"] < 90.0]
+        for f in self.world_faces:
+            f["live"] = False
+            f["primary"] = False
+
+        # Match live >=50% confidence face/bin detections into persistent 3D slots
+        primary_pos = pkt.world_pos_3d if (pkt.visible and pkt.conf >= 0.50) else None
+        for det in pkt.all_detections:
+            if det.get("type") not in ("face", "bin"):
+                continue
+            conf = float(det.get("conf", 0.0))
+            pos = det.get("world_pos_3d")
+            if conf < 0.50 or not pos or len(pos) != 3:
+                continue
+            # Match to nearest remembered slot of same type within 0.48 m
+            best_slot = None
+            best_dist = 0.48
+            for f in self.world_faces:
+                if f["target_type"] != det["type"]:
+                    continue
+                d = (
+                    (f["pos"][0] - pos[0]) ** 2
+                    + (f["pos"][1] - pos[1]) ** 2
+                    + (f["pos"][2] - pos[2]) ** 2
+                ) ** 0.5
+                if d < best_dist:
+                    best_dist = d
+                    best_slot = f
+            if best_slot is not None:
+                best_slot["pos"] = [
+                    round(0.65 * best_slot["pos"][i] + 0.35 * float(pos[i]), 3) for i in range(3)
+                ]
+                best_slot["conf"] = round(conf, 3)
+                best_slot["depth_m"] = det.get("depth_m")
+                best_slot["live"] = True
+                best_slot["timestamp"] = now
+            else:
+                if len(self.world_faces) >= 4:
+                    # Replace oldest non-live slot
+                    self.world_faces.sort(key=lambda x: (x["live"], x["timestamp"]))
+                    self.world_faces.pop(0)
+                slot = {
+                    "id": f"{det['type']}-{self.next_face_id}",
+                    "target_type": det["type"],
+                    "pos": [round(float(v), 3) for v in pos],
+                    "conf": round(conf, 3),
+                    "depth_m": det.get("depth_m"),
+                    "method": "pinhole_live",
+                    "live": True,
+                    "primary": False,
+                    "timestamp": now,
+                }
+                self.next_face_id += 1
+                self.world_faces.append(slot)
+                best_slot = slot
+            if primary_pos is not None and pos == primary_pos:
+                best_slot["primary"] = True
+
+        # Fuse fresh 2-POV stereo triangulation onto the nearest face slot (or create one)
+        stereo = self.arm.last_stereo
+        if stereo and stereo.get("pos") and now - stereo.get("timestamp", 0.0) < 15.0:
+            spos = stereo["pos"]
+            s_slot = None
+            best_d = 0.65
+            for f in self.world_faces:
+                d = ((f["pos"][0] - spos[0]) ** 2 + (f["pos"][1] - spos[1]) ** 2 + (f["pos"][2] - spos[2]) ** 2) ** 0.5
+                if d < best_d:
+                    best_d = d
+                    s_slot = f
+            if s_slot is not None:
+                s_slot["pos"] = spos
+                s_slot["depth_m"] = stereo.get("depth_m")
+                s_slot["method"] = stereo.get("method", "stereo_2pov")
+                s_slot["pov1_cam"] = stereo.get("pov1_cam")
+                s_slot["pov2_cam"] = stereo.get("pov2_cam")
+                s_slot["primary"] = True
+                s_slot["timestamp"] = max(s_slot["timestamp"], stereo["timestamp"])
+
+        # Remember last >=50% confidence paper position on the desk
+        if pkt.paper_world_pos_3d and pkt.paper_conf >= 0.50 and not self.arm.is_holding_paper:
+            self.last_paper_seen = {
+                "pos": pkt.paper_world_pos_3d,
+                "conf": pkt.paper_conf,
+                "state": "on_table",
+                "found_by_vision": True,
+                "live": True,
+                "timestamp": now,
+            }
+        elif self.last_paper_seen is not None:
+            self.last_paper_seen["live"] = False
+
+        # Ensure at least one slot is marked primary if any exist
+        if self.world_faces and not any(f["primary"] for f in self.world_faces):
+            newest = max(self.world_faces, key=lambda f: (f["live"], f["timestamp"]))
+            newest["primary"] = True
+        return [
+            {**f, "age_s": round(max(0.0, now - f["timestamp"]), 1)}
+            for f in self.world_faces
+        ]
+
     async def _state_broadcast_loop(self) -> None:
         while True:
             await asyncio.sleep(1.0 / 25.0)
             if self.sockets:
                 snap = self.arm.snapshot()
                 pkt = self.vision.get_packet()
+                world_faces = self._update_world_memory(pkt)
                 snap["vision"] = {
                     "visible": pkt.visible,
                     "target_type": pkt.target_type,
@@ -211,9 +320,15 @@ class VektorRuntime:
                     "source": pkt.source,
                     "detections": pkt.all_detections,
                 }
-                # Continuously project live face into 3D twin unless fresh 2-POV stereo lock (<8s) is active
+                snap["world_faces"] = world_faces
+                # Continuously project live >=50% face into 3D twin unless fresh 2-POV stereo lock (<8s) is active
                 stereo = self.arm.last_stereo
-                if pkt.visible and pkt.world_pos_3d and (stereo is None or time.time() - stereo.get("timestamp", 0) > 8.0):
+                if (
+                    pkt.visible
+                    and pkt.conf >= 0.50
+                    and pkt.world_pos_3d
+                    and (stereo is None or time.time() - stereo.get("timestamp", 0) > 8.0)
+                ):
                     snap["target_3d"] = {
                         "pos": pkt.world_pos_3d,
                         "depth_m": pkt.pinhole_depth_m,
@@ -222,15 +337,12 @@ class VektorRuntime:
                         "method": "pinhole_live",
                         "timestamp": time.time(),
                     }
-                # Continuously project detected tabletop paper into 3D twin when not yet in gripper
-                if pkt.paper_world_pos_3d and not self.arm.is_holding_paper:
-                    snap["paper_3d"] = {
-                        "pos": pkt.paper_world_pos_3d,
-                        "conf": pkt.paper_conf,
-                        "state": "on_table",
-                        "found_by_vision": True,
-                        "timestamp": time.time(),
-                    }
+                # Project live or remembered (>=50% conf) tabletop paper when not currently held/thrown
+                if not self.arm.is_holding_paper:
+                    arm_p = snap.get("paper_3d")
+                    thrown_fresh = arm_p and arm_p.get("state") == "thrown" and time.time() - arm_p.get("timestamp", 0) < 2.0
+                    if not thrown_fresh and self.last_paper_seen and time.time() - self.last_paper_seen["timestamp"] < 90.0:
+                        snap["paper_3d"] = dict(self.last_paper_seen)
                 snap["autonomous"] = {
                     "running": self.auto_running,
                     "mission": self.mission,
