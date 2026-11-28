@@ -102,6 +102,66 @@ export interface AutonomousStatus {
   tuned_online: boolean;
   base_online: boolean;
   clickhouse_online: boolean;
+  recording?: boolean;
+  recording_id?: string | null;
+  voice_ready?: boolean;
+  voice_warmed?: boolean;
+}
+
+export interface HistoryShot {
+  name: string;
+  label: string;
+  url: string;
+}
+
+export interface HistoryRun {
+  id: string;
+  started_at: string;
+  ended_at: string | null;
+  duration_s: number;
+  mission: string;
+  user_cmd: string;
+  source: string;
+  grab_first: boolean;
+  rear_mode: boolean;
+  holding: boolean;
+  grip_width_mm: number;
+  throw_style: string | null;
+  pan_deg: number;
+  release_speed_mps: number;
+  estimated_range_m: number;
+  frame_count: number;
+  fps: number;
+  has_video: boolean;
+  video_bytes: number;
+  video_url: string | null;
+  screenshots: HistoryShot[];
+  status: 'recording' | 'complete' | 'stopped' | 'error';
+}
+
+export interface VoiceStatus {
+  ready: boolean;
+  warmed: boolean;
+  warming: boolean;
+  model: string;
+  vad_online: boolean;
+  tts_online: boolean;
+  warm_ms: number | null;
+  last_heard: string;
+  last_intent: string;
+  error: string | null;
+}
+
+export interface VoiceUtteranceResponse {
+  ok: boolean;
+  text: string;
+  rejected?: string | null;
+  intent?: string;
+  summary?: string;
+  reply?: string;
+  infer_ms?: number;
+  decode_ms?: number;
+  error?: string;
 }
 
 export interface RobotSnapshot {

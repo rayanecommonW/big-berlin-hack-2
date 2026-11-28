@@ -13,16 +13,18 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .arm import ArmError, ArmStopped, VektorArm
 from .clickhouse_client import ClickHouseTelemetry
 from .config import VektorConfig
+from .recorder import MissionRecorder
 from .servo_bus import ALL_IDS, ServoBus, SimServoBus, STS3215SerialBus
 from .slm_engine import LocalSLMEngine, score_prediction
 from .vision import OfflineVisionEngine
+from .voice import LocalVoiceEngine, parse_voice_intent
 
 log = logging.getLogger("vektor.server")
 
@@ -110,6 +112,8 @@ class VektorRuntime:
         )
         self.slm = LocalSLMEngine(cfg)
         self.ch = ClickHouseTelemetry(cfg)
+        self.recorder = MissionRecorder(cfg)
+        self.voice = LocalVoiceEngine(cfg)
 
         self.sockets: set[WebSocket] = set()
         self.events: deque[dict[str, Any]] = deque(maxlen=250)
@@ -183,13 +187,17 @@ class VektorRuntime:
             asyncio.create_task(self._state_broadcast_loop(), name="ws-state"),
             asyncio.create_task(self._joint_ch_loop(), name="ch-joints"),
         ]
+        if not self.cfg.sim and self.voice.model_available:
+            self._bg_tasks.append(asyncio.create_task(self.voice.awarm(), name="voice-warm"))
 
     async def stop_all(self) -> None:
         await self.stop_autonomous()
+        await self.recorder.finish_run(status="stopped")
         for t in self._bg_tasks:
             t.cancel()
         await asyncio.gather(*self._bg_tasks, return_exceptions=True)
         self.vision.stop()
+        self.voice.close()
         await self.bus.stop()
         await self.slm.close()
         await self.ch.close()
@@ -352,6 +360,10 @@ class VektorRuntime:
                     "tuned_online": self.slm.tuned_online,
                     "base_online": self.slm.base_online,
                     "clickhouse_online": self.ch.available,
+                    "recording": self.recorder.is_recording,
+                    "recording_id": self.recorder.active_run_id,
+                    "voice_ready": self.voice.model_available,
+                    "voice_warmed": self.voice._warmed,
                 }
                 self.broadcast(snap)
 
@@ -395,6 +407,7 @@ class VektorRuntime:
         assume_holding: bool = False,
         rear_mode: bool = True,
         grab_first: bool = False,
+        source: str = "button",
     ) -> dict[str, Any]:
         await self.stop_autonomous()
         self.arm.rear_mode = rear_mode
@@ -406,9 +419,65 @@ class VektorRuntime:
         self.locked_frames = 0
         self.scan_dir = -1 if rear_mode else 1
         self.auto_running = True
-        self.emit("mission_start", mission=mission, user_cmd=self.user_cmd, rear_mode=rear_mode, grab_first=grab_first)
+        run_id = self.recorder.start_run(
+            vision=self.vision,
+            arm=self.arm,
+            mission=mission,
+            user_cmd=self.user_cmd,
+            source=source,
+            grab_first=grab_first,
+            rear_mode=rear_mode,
+        )
+        self.emit(
+            "mission_start",
+            mission=mission,
+            user_cmd=self.user_cmd,
+            rear_mode=rear_mode,
+            grab_first=grab_first,
+            run_id=run_id,
+            source=source,
+        )
         self._auto_task = asyncio.create_task(self._autonomous_loop(grab_first=grab_first), name="vektor-auto")
-        return {"ok": True, "mission": mission, "user_cmd": self.user_cmd, "rear_mode": rear_mode}
+        return {"ok": True, "mission": mission, "user_cmd": self.user_cmd, "rear_mode": rear_mode, "run_id": run_id}
+
+    async def execute_voice_command(self, text: str, *, speak: bool = True) -> dict[str, Any]:
+        """Parse a local spoken transcript and trigger the matching Vektor action immediately."""
+        intent = parse_voice_intent(text, is_holding=self.arm.is_holding_paper, default_rear=self.arm.rear_mode)
+        self.voice.last_heard = text
+        self.voice.last_intent = intent.summary
+        action_res: dict[str, Any] = {"ok": True}
+        if intent.kind == "stop":
+            await self.emergency_stop()
+        elif intent.kind == "rest":
+            await self.stop_autonomous()
+            asyncio.create_task(self.arm.go_rest(release_after=True))
+        elif intent.kind == "snapshot":
+            meta = self.recorder.capture_snapshot(self.vision, self.arm, note=f"Voice: {text}")
+            self.emit("history_updated", run=meta)
+            action_res = {"ok": True, "run": meta}
+        elif intent.kind == "grab":
+            await self.stop_autonomous()
+            asyncio.create_task(self.arm.grab_paper_from_table(self.vision))
+        elif intent.kind == "mission":
+            action_res = await self.start_autonomous(
+                intent.mission,
+                intent.user_cmd,
+                assume_holding=intent.assume_holding,
+                rear_mode=intent.rear_mode,
+                grab_first=intent.grab_first,
+                source="voice",
+            )
+        if speak and intent.reply:
+            self.voice.speak_local(intent.reply)
+        self.emit("voice", text=text, intent=intent.kind, summary=intent.summary, reply=intent.reply)
+        return {
+            "ok": True,
+            "text": text,
+            "intent": intent.kind,
+            "summary": intent.summary,
+            "reply": intent.reply,
+            "result": action_res,
+        }
 
     async def stop_autonomous(self) -> None:
         self.auto_running = False
@@ -421,6 +490,10 @@ class VektorRuntime:
                 log.debug("Autonomous task cancelled cleanly")
             except Exception as exc:
                 log.debug("Autonomous task exited during stop: %s", exc)
+        if self.recorder.is_recording:
+            saved = await self.recorder.finish_run(status="stopped")
+            if saved is not None:
+                self.emit("history_updated", run=saved)
 
     async def emergency_stop(self) -> None:
         await self.stop_autonomous()
@@ -428,6 +501,7 @@ class VektorRuntime:
         self.emit("estop", text="Emergency stop executed — holding position")
 
     async def _autonomous_loop(self, grab_first: bool = False) -> None:
+        end_status = "complete"
         try:
             if grab_first:
                 self.vision.slm_banner = "PHASE 1: IBVS PAPER CUBE PICKUP (7-DoF IK)"
@@ -435,6 +509,7 @@ class VektorRuntime:
                 self.emit("log", level="info", text="Grabbing paper from table before scanning behind table...")
                 grab_res = await self.arm.grab_paper_from_table(self.vision)
                 lw = grab_res["gripper"].get("lifted_width_mm", grab_res["gripper"].get("width_mm", 0.0))
+                self.recorder.update_metrics(holding=bool(grab_res.get("holding")), grip_width_mm=float(lw))
                 if grab_res.get("holding"):
                     self.vision.status_banner = f"CUBE GRABBED (free-air w={lw}mm) -> SWINGING TO REAR VIEW"
                 else:
@@ -606,6 +681,12 @@ class VektorRuntime:
                     res = await self.arm.execute_throw(
                         pan_deg=self.arm.current_pan_deg(), style=eff_style, dry=dry, behind=self.arm.rear_mode
                     )
+                    self.recorder.update_metrics(
+                        throw_style=str(res["style"]),
+                        pan_deg=float(res["pan_deg"]),
+                        release_speed_mps=float(res["release_speed_mps"]),
+                        estimated_range_m=float(res["estimated_range_m"]),
+                    )
                     self.emit("throw_complete", **res)
                     await self.ch.record_throw(
                         {
@@ -627,15 +708,20 @@ class VektorRuntime:
 
                 await asyncio.sleep(max(0.02, step_period - (time.monotonic() - t0)))
         except (asyncio.CancelledError, ArmStopped):
-            pass
+            end_status = "stopped"
         except ArmError as exc:
+            end_status = "error"
             self.emit("log", level="error", text=str(exc))
         except Exception as exc:
+            end_status = "error"
             log.exception("Autonomous loop error")
             self.emit("log", level="error", text=f"Autonomy error: {exc}")
         finally:
             self.auto_running = False
-            self.emit("mission_end", mission=self.mission)
+            saved = await self.recorder.finish_run(status=end_status)
+            if saved is not None:
+                self.emit("history_updated", run=saved)
+            self.emit("mission_end", mission=self.mission, run_id=saved["id"] if saved else None)
 
 
 def create_app(cfg: VektorConfig | None = None) -> FastAPI:
@@ -661,7 +747,7 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
             "http://localhost:5173",
         ],
         allow_credentials=False,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
     )
 
@@ -671,7 +757,7 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
-        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        resp.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=()"
         return resp
 
     # ---- WebSocket live stream
@@ -998,6 +1084,100 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
             }
         await rt.ch.record_eval_rows(ch_rows)
         return {"ok": True, "run_id": run_id, "summary": summary}
+
+    # ---- History Vault (Auto-recorded videos + milestone screenshots)
+    @app.get("/api/history")
+    async def api_history_list():
+        return {
+            "runs": rt.recorder.list_runs(),
+            "recording": rt.recorder.is_recording,
+            "active_run_id": rt.recorder.active_run_id,
+        }
+
+    @app.post("/api/history/snapshot")
+    async def api_history_snapshot():
+        try:
+            meta = rt.recorder.capture_snapshot(rt.vision, rt.arm, note="Manual wrist snapshot")
+            rt.emit("history_updated", run=meta)
+            return {"ok": True, "run": meta}
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/history/{run_id}/video")
+    async def api_history_video(run_id: str, download: bool = False):
+        p = rt.recorder.resolve_video(run_id)
+        if p is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        headers = {"Cache-Control": "no-store"}
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="vektor-{run_id}.mp4"'
+        return FileResponse(p, media_type="video/mp4", headers=headers)
+
+    @app.get("/api/history/{run_id}/shot/{name}")
+    async def api_history_shot(run_id: str, name: str, download: bool = False):
+        p = rt.recorder.resolve_shot(run_id, name)
+        if p is None:
+            raise HTTPException(status_code=404, detail="Screenshot not found")
+        headers = {"Cache-Control": "no-store"}
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="vektor-{run_id}-{name}.jpg"'
+        return FileResponse(p, media_type="image/jpeg", headers=headers)
+
+    @app.delete("/api/history/{run_id}")
+    async def api_history_delete(run_id: str):
+        ok = rt.recorder.delete_run(run_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Run not found or currently recording")
+        rt.emit("history_updated", deleted=run_id)
+        return {"ok": True, "deleted": run_id}
+
+    # ---- 100% Local Offline Voice Listener (MLX Whisper + Silero VAD)
+    @app.get("/api/voice/status")
+    async def api_voice_status():
+        return rt.voice.status()
+
+    @app.post("/api/voice/utterance")
+    async def api_voice_utterance(request: Request, speak: bool = True):
+        ctype = request.headers.get("content-type", "")
+        if "multipart/form-data" in ctype:
+            form = await request.form()
+            upload = form.get("audio") or form.get("file")
+            if upload is None or not hasattr(upload, "read"):
+                return JSONResponse({"ok": False, "error": "Missing audio field"}, status_code=400)
+            data = await upload.read()
+            mime = getattr(upload, "content_type", None) or "audio/webm"
+        else:
+            data = await request.body()
+            mime = ctype or "audio/webm"
+
+        if not data or len(data) > 15_000_000:
+            return JSONResponse({"ok": False, "error": "Empty or oversized audio clip"}, status_code=400)
+
+        try:
+            tr = await rt.voice.atranscribe(data, mime)
+        except Exception as exc:
+            log.warning("Local voice transcribe failed: %s", exc)
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+        if not tr.text:
+            return {
+                "ok": True,
+                "text": "",
+                "rejected": tr.rejected,
+                "infer_ms": round(tr.infer_ms, 1),
+                "decode_ms": round(tr.decode_ms, 1),
+                "intent": "ignore",
+                "summary": "",
+                "reply": "",
+            }
+
+        routed = await rt.execute_voice_command(tr.text, speak=speak)
+        return {
+            **routed,
+            "rejected": None,
+            "infer_ms": round(tr.infer_ms, 1),
+            "decode_ms": round(tr.decode_ms, 1),
+        }
 
     # Static robot assets (URDF + STL meshes at /assets/arm) and built React UI (including Vite's /assets/*.js|css)
     arm_assets_dir = cfg.assets_dir / "arm"

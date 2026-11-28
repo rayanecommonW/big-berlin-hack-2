@@ -68,6 +68,31 @@ class VektorConfig:
     yunet_model: Path = REPO_ROOT / "models" / "vision" / "face_detection_yunet_2023mar.onnx"
     distil_dir: Path = REPO_ROOT / "distil"
     rest_pose_path: Path = REPO_ROOT / "config" / "rest_pose.json"
+    recordings_dir: Path = field(default_factory=lambda: Path(os.getenv("VEKTOR_RECORDINGS_DIR", str(REPO_ROOT / "recordings" / "runs"))))
+    whisper_model_dir: Path = field(
+        default_factory=lambda: Path(
+            os.getenv(
+                "VEKTOR_WHISPER_DIR",
+                str(
+                    REPO_ROOT / "models" / "whisper-large-v3-turbo"
+                    if (REPO_ROOT / "models" / "whisper-large-v3-turbo").exists()
+                    else Path.home() / "Documents" / "elrobot-agent" / "models" / "whisper-large-v3-turbo"
+                ),
+            )
+        )
+    )
+    silero_vad_path: Path = field(
+        default_factory=lambda: Path(
+            os.getenv(
+                "VEKTOR_VAD_PATH",
+                str(
+                    REPO_ROOT / "models" / "silero-vad" / "silero_vad.onnx"
+                    if (REPO_ROOT / "models" / "silero-vad" / "silero_vad.onnx").exists()
+                    else Path.home() / "Documents" / "elrobot-agent" / "models" / "silero-vad" / "silero_vad.onnx"
+                ),
+            )
+        )
+    )
 
     # Motion safety limits
     control_hz: float = 50.0

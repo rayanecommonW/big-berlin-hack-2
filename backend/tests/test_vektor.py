@@ -21,6 +21,7 @@ from vektor.kinematics import Kinematics7DoF
 from vektor.server import create_app
 from vektor.slm_engine import apply_safety_shield, score_prediction
 from vektor.vision import triangulate_two_rays
+from vektor.voice import parse_voice_intent
 
 
 def test_kinematics_high_clearance_scan_and_throw() -> None:
@@ -126,10 +127,37 @@ def test_score_prediction_exact_and_tolerance() -> None:
     assert res2["exact_match"] == 0
 
 
+def test_voice_intent_routing() -> None:
+    shoot_empty = parse_voice_intent("Hey shoot at me!", is_holding=False)
+    assert shoot_empty.kind == "mission"
+    assert shoot_empty.mission == "throw_person"
+    assert shoot_empty.grab_first is True
+
+    shoot_holding = parse_voice_intent("Shoot at me high arc", is_holding=True)
+    assert shoot_holding.kind == "mission"
+    assert shoot_holding.grab_first is False
+    assert "high" in shoot_holding.user_cmd
+
+    track = parse_voice_intent("Hey look at me", is_holding=False)
+    assert track.kind == "mission"
+    assert track.mission == "track_only"
+
+    bin_cmd = parse_voice_intent("Throw it in the trash bin", is_holding=True)
+    assert bin_cmd.kind == "mission"
+    assert bin_cmd.mission == "throw_bin"
+
+    stop_cmd = parse_voice_intent("Stop freeze!", is_holding=True)
+    assert stop_cmd.kind == "stop"
+
+    park_cmd = parse_voice_intent("Park and rest", is_holding=False)
+    assert park_cmd.kind == "rest"
+
+
 def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
     cfg = VektorConfig()
     cfg.sim = True
     cfg.rest_pose_path = tmp_path / "rest_pose.json"
+    cfg.recordings_dir = tmp_path / "runs"
     app = create_app(cfg)
     with TestClient(app) as client:
         r_meta = client.get("/api/meta")
@@ -137,6 +165,7 @@ def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
         assert r_meta.json()["app"] == "Vektor"
         assert r_meta.headers["x-content-type-options"] == "nosniff"
         assert r_meta.headers["x-frame-options"] == "DENY"
+        assert "microphone=(self)" in r_meta.headers["permissions-policy"]
 
         r_state = client.get("/api/state")
         assert r_state.status_code == 200
@@ -185,6 +214,24 @@ def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
         r_paper = client.post("/api/arm/paper_loaded", json={"holding": True})
         assert r_paper.status_code == 200
         assert r_paper.json()["holding"] is True
+
+        # History vault & snapshot endpoints (plus path traversal guard)
+        r_snap = client.post("/api/history/snapshot")
+        assert r_snap.status_code == 200
+        run_id = r_snap.json()["run"]["id"]
+        r_hist = client.get("/api/history")
+        assert r_hist.status_code == 200
+        assert any(r["id"] == run_id for r in r_hist.json()["runs"])
+        r_shot = client.get(f"/api/history/{run_id}/shot/snapshot?download=1")
+        assert r_shot.status_code == 200
+        assert "attachment;" in r_shot.headers["content-disposition"]
+        assert client.get("/api/history/..%2Fetc/shot/passwd").status_code in (400, 404)
+        assert client.delete(f"/api/history/{run_id}").status_code == 200
+
+        # Local voice status endpoint
+        r_voice = client.get("/api/voice/status")
+        assert r_voice.status_code == 200
+        assert "model" in r_voice.json()
 
         r_estop = client.post("/api/stop")
         assert r_estop.status_code == 200

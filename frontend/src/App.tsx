@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArmTwin3D } from './components/ArmTwin3D';
 import { BenchmarkLab } from './components/BenchmarkLab';
 import { ClickHouseDeck } from './components/ClickHouseDeck';
-import type { ClickHouseSummary, DecisionLog, RobotSnapshot, SystemEvent } from './types';
+import { HistoryVault } from './components/HistoryVault';
+import type { ClickHouseSummary, DecisionLog, HistoryRun, RobotSnapshot, SystemEvent } from './types';
+import { voiceClient, type VoiceClientState } from './voice/voiceClient';
 
-type Tab = 'studio' | 'benchmarks' | 'clickhouse';
+type Tab = 'studio' | 'history' | 'benchmarks' | 'clickhouse';
 
 async function postJson(url: string, body?: object) {
   const r = await fetch(url, {
@@ -26,6 +28,17 @@ export function App() {
   const [planPath, setPlanPath] = useState<number[][]>([]);
   const [wsOnline, setWsOnline] = useState(false);
   const [clickhouse, setClickhouse] = useState<ClickHouseSummary | null>(null);
+  const [historyRuns, setHistoryRuns] = useState<HistoryRun[]>([]);
+  const [voiceState, setVoiceState] = useState<VoiceClientState>({
+    listening: false,
+    capturing: false,
+    transcribing: false,
+    level: 0,
+    heard: '',
+    actionSummary: '',
+    inferMs: null,
+    error: null,
+  });
   const [cmdInput, setCmdInput] = useState('');
   const [manualPan, setManualPan] = useState(0);
   const [manualTilt, setManualTilt] = useState(0);
@@ -41,6 +54,20 @@ export function App() {
       /* ignore transient fetch failure */
     }
   }, []);
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      const r = await fetch('/api/history');
+      if (r.ok) {
+        const d = await r.json();
+        if (Array.isArray(d.runs)) setHistoryRuns(d.runs as HistoryRun[]);
+      }
+    } catch {
+      /* ignore transient fetch failure */
+    }
+  }, []);
+
+  useEffect(() => voiceClient.subscribe(setVoiceState), []);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -71,6 +98,9 @@ export function App() {
             } else if (msg.kind === 'decision') {
               setDecisions((prev) => [msg as unknown as DecisionLog, ...prev].slice(0, 30));
             } else {
+              if (msg.kind === 'history_updated' || msg.kind === 'mission_start' || msg.kind === 'mission_end') {
+                void refreshHistory();
+              }
               setEvents((prev) => [msg as SystemEvent, ...prev].slice(0, 30));
             }
           }
@@ -82,6 +112,7 @@ export function App() {
 
     connect();
     void refreshClickHouse();
+    void refreshHistory();
     const chTimer = window.setInterval(() => void refreshClickHouse(), 5000);
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -98,7 +129,7 @@ export function App() {
       if (retryTimer) window.clearTimeout(retryTimer);
       ws?.close();
     };
-  }, [refreshClickHouse]);
+  }, [refreshClickHouse, refreshHistory]);
 
   const auto = snapshot?.autonomous;
   const vis = snapshot?.vision;
@@ -152,6 +183,14 @@ export function App() {
           <button className={`tab ${tab === 'studio' ? 'active' : ''}`} onClick={() => setTab('studio')}>
             Studio
           </button>
+          <button className={`tab ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}>
+            History
+            {auto?.recording ? (
+              <span className="tab-count">REC</span>
+            ) : historyRuns.length > 0 ? (
+              <span className="tab-count">{historyRuns.length}</span>
+            ) : null}
+          </button>
           <button
             className={`tab ${tab === 'benchmarks' ? 'active' : ''}`}
             onClick={() => setTab('benchmarks')}
@@ -167,6 +206,12 @@ export function App() {
         </nav>
 
         <div className="bar-right">
+          {auto?.recording && (
+            <span className="rec-badge" title="Recording video and screenshots to History">
+              <span className="rec-dot" />
+              REC
+            </span>
+          )}
           <span className="live-pill">
             <span className={`live-dot ${wsOnline && snapshot?.connected ? 'on' : ''}`} />
             {snapshot?.mode === 'real' ? '100% local arm' : 'Simulation'}
@@ -404,9 +449,9 @@ export function App() {
                         setThrowStyle(e.target.value as 'flat' | 'normal' | 'high' | 'fake')
                       }
                     >
-                      <option value="high">High arc (315 ms)</option>
-                      <option value="normal">Normal arc (355 ms)</option>
-                      <option value="flat">Flat pass (390 ms)</option>
+                      <option value="high">High arc (225 ms)</option>
+                      <option value="normal">Normal arc (255 ms)</option>
+                      <option value="flat">Flat pass (280 ms)</option>
                       <option value="fake">Dry swing</option>
                     </select>
                     <button
@@ -513,12 +558,46 @@ export function App() {
                 </strong>
                 <span className="cam-right">
                   <span>{vis?.fps ?? 0} fps</span>
+                  <button
+                    className="btn-link"
+                    onClick={() => void postJson('/api/history/snapshot').then(() => refreshHistory())}
+                    title="Save screenshot to History"
+                  >
+                    Snap
+                  </button>
                   <button className="btn-link" onClick={() => setCamKey((k) => k + 1)}>
                     Reload
                   </button>
                 </span>
               </div>
             </aside>
+
+            {/* Live local Whisper voice banner */}
+            {(voiceState.listening || voiceState.heard || voiceState.error) && (
+              <div className="voice-toast" role="status">
+                {voiceState.error ? (
+                  <span>Mic: {voiceState.error}</span>
+                ) : voiceState.transcribing ? (
+                  <span>Whisper thinking locally...</span>
+                ) : voiceState.capturing ? (
+                  <span>Hearing you... keep talking</span>
+                ) : voiceState.heard ? (
+                  <>
+                    <span>&ldquo;{voiceState.heard}&rdquo;</span>
+                    {voiceState.actionSummary && (
+                      <span className="voice-toast-muted">
+                        -&gt; {voiceState.actionSummary}
+                        {voiceState.inferMs ? ` (${Math.round(voiceState.inferMs)} ms)` : ''}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span>
+                    Listening locally (Whisper) <span className="voice-toast-muted">say &ldquo;hey shoot at me&rdquo;</span>
+                  </span>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Bottom quick bar */}
@@ -541,6 +620,25 @@ export function App() {
               )}
 
               <button
+                className={`btn btn-pill voice-btn ${voiceState.listening ? 'btn-black' : 'btn-soft'}`}
+                onClick={() => void voiceClient.toggle()}
+                title="Listen locally with on-device Whisper — say 'hey shoot at me', 'look at me', 'park', or 'stop'"
+              >
+                {voiceState.listening ? (
+                  <>
+                    <span className="voice-bars" aria-hidden="true">
+                      <span style={{ height: `${Math.max(3, Math.round(4 + voiceState.level * 10))}px` }} />
+                      <span style={{ height: `${Math.max(3, Math.round(6 + voiceState.level * 8))}px` }} />
+                      <span style={{ height: `${Math.max(3, Math.round(3 + voiceState.level * 11))}px` }} />
+                    </span>
+                    {voiceState.transcribing ? 'Thinking...' : voiceState.capturing ? 'Hearing...' : 'Listening'}
+                  </>
+                ) : (
+                  'Listen (Voice)'
+                )}
+              </button>
+
+              <button
                 className="btn btn-soft btn-pill"
                 onClick={() => void postJson('/api/arm/rest', { release_after: true })}
               >
@@ -553,7 +651,7 @@ export function App() {
                 className="input-pill"
                 value={cmdInput}
                 onChange={(e) => setCmdInput(e.target.value)}
-                placeholder="Tell the arm what to do: high arc, fake throw, throw to bin"
+                placeholder="Or type a command: high arc, fake throw, throw to bin"
               />
               <button className="btn btn-soft btn-sm btn-pill" type="submit">
                 Send
@@ -569,6 +667,21 @@ export function App() {
         </main>
       ) : (
         <main className="page">
+          {tab === 'history' && (
+            <HistoryVault
+              runs={historyRuns}
+              recording={Boolean(auto?.recording)}
+              onRefresh={() => void refreshHistory()}
+              onSnapNow={async () => {
+                await postJson('/api/history/snapshot');
+                await refreshHistory();
+              }}
+              onDelete={async (id) => {
+                await fetch(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                await refreshHistory();
+              }}
+            />
+          )}
           {tab === 'benchmarks' && (
             <BenchmarkLab clickhouse={clickhouse} onRefresh={() => void refreshClickHouse()} />
           )}
