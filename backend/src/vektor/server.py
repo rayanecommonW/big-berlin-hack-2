@@ -355,6 +355,8 @@ class VektorRuntime:
                 else:
                     self.locked_frames = 0
 
+                # SLM uses camera-yaw-right-positive (slm_pan = -j1) so scan bounces cleanly across [-75°, +75°]
+                slm_pan_deg = round(-pan_deg, 1)
                 dec = await self.slm.decide(
                     mission=self.mission,
                     user_cmd=pending_cmd,
@@ -366,7 +368,7 @@ class VektorRuntime:
                     size=pkt.size,
                     conf=pkt.conf,
                     locked_frames=self.locked_frames,
-                    pan_deg=pan_deg,
+                    pan_deg=slm_pan_deg,
                     tilt_deg=tilt_deg,
                     scan_dir=self.scan_dir,
                 )
@@ -442,10 +444,10 @@ class VektorRuntime:
                     if dec.pan_delta_deg != 0:
                         self.scan_dir = 1 if dec.pan_delta_deg > 0 else -1
                         await self.arm.step_pan_tilt(dec.pan_delta_deg, 0.0, speed=0.8)
-                    await asyncio.sleep(0.18)
+                    await asyncio.sleep(0.24)
                 elif dec.action == "track":
-                    await self.arm.step_pan_tilt(dec.pan_delta_deg, dec.tilt_delta_deg, speed=0.95)
-                    await asyncio.sleep(0.12)
+                    await self.arm.step_pan_tilt(dec.pan_delta_deg, dec.tilt_delta_deg, speed=0.92)
+                    await asyncio.sleep(0.22)
                 elif dec.action == "aim_lock":
                     await asyncio.sleep(0.16)
                 elif dec.action == "throw":
@@ -657,6 +659,20 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
             if res.get("ok"):
                 rt.emit("stereo_3d", **res)
             return res
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/table_look")
+    async def api_table_look():
+        try:
+            await rt.stop_autonomous()
+            import numpy as np
+
+            from .arm import TABLE_LOOK_POSE_DEG
+
+            rt.vision.target_mode = "paper"
+            res = await rt.arm.move_joints(np.radians(TABLE_LOOK_POSE_DEG), speed=0.55, label="looking_table")
+            return {"ok": True, **res}
         except ArmError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 

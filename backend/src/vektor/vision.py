@@ -279,41 +279,41 @@ class OfflineVisionEngine:
         return mapped
 
     def detect_paper_blobs(self, bgr: np.ndarray) -> list[Detection]:
-        """Detect crumpled paper balls/sheets on a light or dark table while ignoring cables and arm shadows."""
+        """Detect crumpled white paper balls on a tabletop (between jaws too) while rejecting cables, shadows & hands."""
         h, w = bgr.shape[:2]
-        roi_h = int(h * 0.68)  # exclude gripper jaws at bottom
+        roi_h = int(h * 0.84)  # include space right between the open gripper jaws
         roi = bgr[:roi_h]
         hsv = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
-        # Mask out dark cables, black electronics, and the robot's own shadow so they never trigger paper edges
-        dark = cv2.inRange(hsv, (0, 0, 0), (180, 255, 105))
-        dark_halo = cv2.dilate(dark, np.ones((25, 25), np.uint8))
+        # Mask out pitch-black gripper jaws & cables (keep medium-shaded paper folds inside the detection!)
+        very_dark = cv2.inRange(hsv, (0, 0, 0), (180, 255, 65))
+        dark_halo = cv2.dilate(very_dark, np.ones((7, 7), np.uint8))
         not_dark = cv2.bitwise_not(dark_halo)
 
-        # Paper has light neutral tone + internal crinkle/fold edges (distinct from flat tabletop)
-        light = cv2.inRange(hsv, (0, 0, 125), (180, 75, 255))
+        # Crumpled white paper (lit + lightly shadowed halves): low saturation + internal fold edges
+        light = cv2.inRange(hsv, (0, 0, 100), (180, 38, 255))
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        edges = cv2.Canny(gray, 35, 110)
-        edges = cv2.dilate(edges, np.ones((7, 7), np.uint8))
+        edges = cv2.Canny(gray, 28, 95)
+        edges = cv2.dilate(edges, np.ones((5, 5), np.uint8))
         mask = cv2.bitwise_and(cv2.bitwise_and(light, edges), not_dark)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out: list[Detection] = []
-        min_area = 0.003 * w * h
+        min_area = 0.0025 * w * h
         max_area = 0.16 * w * h
         for c in contours:
             area = cv2.contourArea(c)
             if not (min_area <= area <= max_area):
                 continue
             x, y, bw, bh = cv2.boundingRect(c)
-            if bw > 0.45 * w or bh > 0.45 * h:
+            if bw > 0.40 * w or bh > 0.40 * h:
                 continue
             cx = x + bw * 0.5
             cy = y + bh * 0.5
             ox = max(-1.0, min(1.0, (cx - w * 0.5) / (w * 0.5)))
             oy = max(-1.0, min(1.0, (cy - h * 0.5) / (h * 0.5)))
             size = max(0.0, min(1.0, bw / float(w)))
-            conf = min(0.94, 0.58 + 0.34 * (area / max(1.0, float(bw * bh))))
+            conf = min(0.95, 0.62 + 0.32 * (area / max(1.0, float(bw * bh))))
             out.append(Detection("paper", (x, y, x + bw, y + bh), ox, oy, size, conf))
         out.sort(key=lambda d: d.size * d.conf, reverse=True)
         return out
@@ -497,10 +497,14 @@ class OfflineVisionEngine:
                         flipped = True
                     dets_faces = self.detect_faces(frame, try_inverted_fallback=True)
                     dets_bins = self.detect_bins(frame) if self.target_mode == "bin" else []
-                    # Also detect paper whenever explicitly in paper mode OR when camera is pointed downward at the table
+                    # Only detect tabletop paper when facing forward (NEVER in rear over-the-shoulder person mode!)
                     T_now = self._arm_tcp_provider()
-                    looking_at_table = T_now is not None and float(T_now[2, 2]) < -0.35
-                    dets_paper = self.detect_paper_blobs(frame) if (self.target_mode == "paper" or looking_at_table) else []
+                    looking_at_table = (not flipped) and T_now is not None and float(T_now[2, 2]) < -0.45
+                    dets_paper = (
+                        self.detect_paper_blobs(frame)
+                        if (not flipped and (self.target_mode == "paper" or looking_at_table))
+                        else []
+                    )
                     dets = dets_faces + dets_bins + dets_paper
                 else:
                     source = "digital_twin"

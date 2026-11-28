@@ -25,7 +25,7 @@ from .servo_bus import (
     tick_to_angle,
     tick_to_norm,
 )
-from .vision import pixel_to_table_point, pixel_to_world_ray, triangulate_two_rays
+from .vision import pixel_to_world_ray, triangulate_two_rays
 
 if TYPE_CHECKING:
     from .vision import OfflineVisionEngine
@@ -46,13 +46,13 @@ class ArmStopped(ArmError):
 DEFAULT_REST_POSE_DEG = [-0.8, -90.5, 89.6, 8.3, 0.0, -34.3, 0.0]
 # UNFOLD_SAFE_DEG lifts cleanly straight up into free air (tcp_z=0.396 m) when unfolding/folding from rest.
 UNFOLD_SAFE_DEG = [0.0, -45.0, 20.0, -10.0, 0.0, -20.0, 0.0]
-# REAR_SCAN_POSE bends cleanly over the base to look BEHIND the table (-Y) at people/lounge (min_z=0.165 m).
-REAR_SCAN_POSE_DEG = [0.0, -35.0, -55.0, -55.0, 0.0, -35.0, 0.0]
+# REAR_SCAN_POSE bends cleanly over the base to look BEHIND the table (-Y) at eye level (min_z=0.165 m).
+REAR_SCAN_POSE_DEG = [0.0, -35.0, -55.0, -55.0, 0.0, -46.0, 0.0]
 # FRONT_SCAN_POSE looks forward across the table (+Y) clearing laptops (min_z=0.18 m).
 SCAN_POSE_DEG = [0.0, -18.0, -28.0, 12.0, 0.0, 4.0, 0.0]
-HOME_POSE_DEG = [0.0, -35.0, -55.0, -55.0, 0.0, -35.0, 0.0]
-# TABLE_LOOK_POSE looks down & slightly forward on the open side of the table to spot paper objects.
-TABLE_LOOK_POSE_DEG = [-18.0, -24.0, -24.0, 34.0, 0.0, 56.0, 0.0]
+HOME_POSE_DEG = [0.0, -35.0, -55.0, -55.0, 0.0, -46.0, 0.0]
+# TABLE_LOOK_POSE hovers 21 cm high (min_z=0.18m) looking straight DOWN across the reachable desk (y=0.18..0.44m).
+TABLE_LOOK_POSE_DEG = [0.0, -14.0, -44.0, 14.0, 0.0, 88.0, 0.0]
 PICKUP_READY_DEG = [0.0, -12.0, -18.0, 26.0, 0.0, 32.0, 0.0]
 
 # Forward overhand throw (+Y, clears desk & laptop by >18 cm)
@@ -61,10 +61,10 @@ THROW_END_DEG = [-18.0, -16.0, 6.0, 0.0, 6.0, 0.0]  # j2..j7
 THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0.082}
 
 # Over-the-shoulder BACKWARD throw (-Y, behind the table toward Rayane/crowd, min_z=0.143 m)
-# Releases on the upward-backward arc (+12°..+42° elevation) before the apex so paper arcs cleanly behind the table
+# Accounts for STS3215 inertia ramp (~90 ms) so gripper opens near peak upward-backward whip speed
 BACK_WINDUP_DEG = [-15.0, -10.0, 20.0, 0.0, 15.0, 0.0]  # j2..j7 (starts high above laptop)
 BACK_END_DEG = [-55.0, -55.0, -45.0, 0.0, -35.0, 0.0]  # j2..j7 (whips up & back over base)
-BACK_RELEASE_TIMING = {"high": 0.068, "normal": 0.092, "flat": 0.118, "fake": 0.092}
+BACK_RELEASE_TIMING = {"high": 0.125, "normal": 0.150, "flat": 0.175, "fake": 0.150}
 
 
 class VektorArm:
@@ -181,9 +181,11 @@ class VektorArm:
     def current_tilt_deg(self) -> float:
         if not self.connected:
             return self.tilt_deg
-        ref = REAR_SCAN_POSE_DEG[5] if self.is_facing_rear() else SCAN_POSE_DEG[5]
+        rear = self.is_facing_rear()
+        ref = REAR_SCAN_POSE_DEG[5] if rear else SCAN_POSE_DEG[5]
         j6_deg = math.degrees(float(self.q()[5]))
-        return round(max(-30.0, min(30.0, j6_deg - ref)), 1)
+        delta = (ref - j6_deg) if rear else (j6_deg - ref)
+        return round(max(-30.0, min(30.0, delta)), 1)
 
     def _check_safe(self, q_rad: np.ndarray) -> str | None:
         g = self.kin.geometry(q_rad)
@@ -553,26 +555,28 @@ class VektorArm:
         return result
 
     async def grab_paper_from_table(self, vision: OfflineVisionEngine) -> dict:
-        """Look down at the table, locate a papery object, grasp it safely, and swing back to rear view."""
+        """Look straight down at table, IBVS-center paper dead between the open jaws, grasp at desk level, swing rear."""
         prev_mode = vision.target_mode
         vision.target_mode = "paper"
         try:
             await self.set_gripper(1.0, label="open_for_paper")
-            await self.move_joints(np.radians(TABLE_LOOK_POSE_DEG), speed=0.58, label="scanning_table_paper")
+            await self.move_joints(np.radians(TABLE_LOOK_POSE_DEG), speed=0.55, label="scanning_table_paper")
             await asyncio.sleep(0.65)
             pkt = vision.get_packet()
             T = self.tcp_matrix()
-            target_xy = [0.08, 0.22]
+            # Empirically calibrated Image-Based Visual Servoing (IBVS) around the visible open jaws (u=320, v=345)
+            base_xy = [float(T[0, 3]), float(T[1, 3])] if T is not None else [0.0, 0.20]
+            target_xy = [round(base_xy[0], 3), round(base_xy[1], 3)]
             found_vision = False
-            if pkt.visible and pkt.target_type == "paper" and pkt.pixel_center and T is not None:
-                pt = pixel_to_table_point(
-                    pkt.pixel_center[0], pkt.pixel_center[1], pkt.width, pkt.height, T, table_z=0.018, flipped_180=False
-                )
-                if pt is not None:
-                    tx = max(-0.20, min(0.20, float(pt[0])))
-                    ty = max(0.16, min(0.29, float(pt[1])))
-                    target_xy = [round(tx, 3), round(ty, 3)]
-                    found_vision = True
+            if pkt.visible and pkt.target_type == "paper" and pkt.pixel_center:
+                u, v = pkt.pixel_center
+                # Jaw tips sit around (u=320, v=315); keep damped gain so we NEVER overshoot past the paper
+                dx = max(-0.08, min(0.08, (u - 320.0) * 0.00034))
+                dy = max(-0.07, min(0.08, (315.0 - v) * 0.00034))
+                tx = max(-0.18, min(0.18, base_xy[0] + dx))
+                ty = max(0.15, min(0.30, base_xy[1] + dy))
+                target_xy = [round(tx, 3), round(ty, 3)]
+                found_vision = True
 
             # Project paper onto the 3D simulation desk immediately before descending!
             self.last_paper_3d = {
@@ -583,23 +587,52 @@ class VektorArm:
                 "timestamp": time.time(),
             }
 
-            # Solve safe hover + gentle table grasp via 7-DoF IK
-            approach_down = np.array([0.0, 0.25, -0.968], dtype=float)
-            ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.13], approach=approach_down, q_seed=self.q())
-            ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.036], approach=approach_down, q_seed=q_hover if ok_h else self.q())
+            # Pure vertical approach so the jaws drop straight down onto the center of the paper without drifting forward
+            approach_down = np.array([0.0, 0.05, -0.9987], dtype=float)
+            ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.120], approach=approach_down, q_seed=self.q())
+
+            if ok_h:
+                await self.move_joints(q_hover, speed=0.50, label="hovering_paper")
+                # Stage-2 tight IBVS re-centering right above the paper (z=12.0 cm -> jaw sweet spot u=320, v=300)
+                await asyncio.sleep(0.45)
+                pkt2 = vision.get_packet()
+                T2 = self.tcp_matrix()
+                if pkt2.visible and pkt2.target_type == "paper" and pkt2.pixel_center and T2 is not None:
+                    u2, v2 = pkt2.pixel_center
+                    dx2 = max(-0.035, min(0.035, (u2 - 320.0) * 0.00022))
+                    dy2 = max(-0.035, min(0.035, (300.0 - v2) * 0.00022))
+                    tx2 = max(-0.18, min(0.18, float(T2[0, 3]) + dx2))
+                    ty2 = max(0.14, min(0.30, float(T2[1, 3]) + dy2))
+                    target_xy = [round(tx2, 3), round(ty2, 3)]
+                    found_vision = True
+                    self.last_paper_3d["pos"] = [target_xy[0], target_xy[1], 0.026]
+                    if math.hypot(dx2, dy2) > 0.005:
+                        ok_h2, q_hover2 = self.kin.solve_ik(
+                            [target_xy[0], target_xy[1], 0.095], approach=approach_down, q_seed=self.q()
+                        )
+                        if ok_h2:
+                            q_hover = q_hover2
+                            await self.move_joints(q_hover, speed=0.40, label="centering_paper", check_clearance=False)
+
+                # Descend LOW to z=0.003 m (jaw tips gently kiss tabletop around the paper center so it cannot slip under!)
+                ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.003], approach=approach_down, q_seed=q_hover)
+            else:
+                ok_g, q_grasp = False, self.q()
 
             if ok_h and ok_g:
-                await self.move_joints(q_hover, speed=0.52, label="hovering_paper")
-                await self.move_joints(q_grasp, speed=0.35, label="descending_paper", check_clearance=False)
+                await self.move_joints(q_grasp, speed=0.32, label="descending_paper", check_clearance=False)
                 g_res = await self.grasp()
+                # Extra firm squeeze on soft crumpled paper so it NEVER slips while lifting/swinging
+                await self.bus.write_goals({GRIPPER_ID: self._gripper_tick(0.0)})
+                await asyncio.sleep(0.28)
                 self.last_paper_3d = {
-                    "pos": [target_xy[0], target_xy[1], 0.036],
+                    "pos": [target_xy[0], target_xy[1], 0.025],
                     "conf": round(pkt.conf if found_vision else 0.72, 2),
                     "state": "in_gripper",
                     "found_by_vision": found_vision,
                     "timestamp": time.time(),
                 }
-                await self.move_joints(q_hover, speed=0.52, label="lifting_paper", check_clearance=False)
+                await self.move_joints(q_hover, speed=0.46, label="lifting_paper", check_clearance=False)
             else:
                 # Safe fallback: move to pickup ready so user can tap paper into jaws
                 await self.go_pickup_ready(speed=0.52)
@@ -613,9 +646,9 @@ class VektorArm:
                     "timestamp": time.time(),
                 }
 
-            # Light paper can sit in closed jaws without stalling servo width; confirm loaded
+            # Light paper can sit in closed jaws without stalling servo width; confirm loaded & NEVER release
             self.paper_override = True
-            await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=0.58, rear=True)
+            await self.go_scan_pose(pan_deg=0.0, tilt_deg=0.0, speed=0.56, rear=True)
             return {
                 "ok": True,
                 "found_by_vision": found_vision,
