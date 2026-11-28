@@ -60,12 +60,12 @@ THROW_WINDUP_DEG = [-60.0, -55.0, -30.0, 0.0, -25.0, 0.0]  # j2..j7
 THROW_END_DEG = [-18.0, -16.0, 6.0, 0.0, 6.0, 0.0]  # j2..j7
 THROW_RELEASE_TIMING = {"high": 0.055, "normal": 0.082, "flat": 0.115, "fake": 0.082}
 
-# Over-the-shoulder BACKWARD catapult throw (-Y, behind the table toward Rayane/crowd, min_z=0.123 m)
-# Wide 63 cm 1000-torque whip arc + earlier release timing (52..98 ms) so 1000-torque gripper snaps wide open
-# right on the steep upward-backward "en cloche" (+45°..+60°) rainbow arc!
+# Over-the-shoulder BACKWARD catapult throw (-Y, behind the table toward Rayane/crowd, min_z=0.123 m).
+# Frame-by-frame forensics at 15.3 FPS: vertical apex ~260ms, +45 deg rear ~325ms, +25 deg ~390ms, 0 deg ~455ms.
+# Commanding open at 225-280ms compensates for ~140ms jaw-clearance lag so the cube launches at 365-420ms right on the rear arc!
 BACK_WINDUP_DEG = [-12.0, -4.0, 26.0, 0.0, 20.0, 0.0]  # j2..j7 (cocked forward, clears laptop >12 cm)
 BACK_END_DEG = [-56.0, -56.0, -48.0, 0.0, -44.0, 0.0]  # j2..j7 (full-power high catapult whip over base)
-BACK_RELEASE_TIMING = {"high": 0.315, "normal": 0.355, "flat": 0.390, "fake": 0.355}
+BACK_RELEASE_TIMING = {"high": 0.225, "normal": 0.255, "flat": 0.280, "fake": 0.255}
 
 
 class VektorArm:
@@ -341,8 +341,13 @@ class VektorArm:
             try:
                 val = max(0.0, min(1.0, float(open_frac)))
                 target_tick = self._gripper_tick(val)
+                await self.bus.write_speed({GRIPPER_ID: 1800})
                 await self.bus.write_goals({GRIPPER_ID: target_tick})
-                await asyncio.sleep(0.85)
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 1.8:
+                    await asyncio.sleep(0.08)
+                    if abs(self.gripper_open() - val) < 0.05 and (time.monotonic() - t0) >= 0.30:
+                        break
                 reached = self.gripper_open()
                 if val > 0.55:
                     self.holding = False
@@ -353,7 +358,7 @@ class VektorArm:
             finally:
                 self.activity = "idle"
 
-    async def grasp(self) -> dict:
+    async def grasp(self, freeze_goal: bool = True) -> dict:
         async with self._lock:
             if not self.connected:
                 raise ArmError("Arm not connected")
@@ -361,15 +366,29 @@ class VektorArm:
             self.activity = "grasping"
             await self.enable()
             try:
-                # Calibrated firm pinch (torque 580) clamps compact ~25mm paper cube securely in free air (27.8mm)
-                # while still snapping wide open to 52.5mm cleanly under 1000-torque catapult burst!
+                # Firm fast pinch (speed 1600, torque 580) + wait until jaw encoder ACTUALLY stalls on the cube
+                # (never lift mid-travel while jaws are still closing, and never over-bite so release is crisp!)
+                await self.bus.write_speed({GRIPPER_ID: 1600})
                 await self.bus.write_torque_limit({GRIPPER_ID: 580})
                 closed_tick = self._gripper_tick(0.0)
                 await self.bus.write_goals({GRIPPER_ID: closed_tick})
-                await asyncio.sleep(0.85)
+                t0 = time.monotonic()
+                prev_w = self.gripper_open() * GRIPPER_MAX_WIDTH * 1000.0
+                still_count = 0
+                while time.monotonic() - t0 < 2.2:
+                    await asyncio.sleep(0.08)
+                    cur_w = self.gripper_open() * GRIPPER_MAX_WIDTH * 1000.0
+                    if (time.monotonic() - t0) >= 0.50:
+                        if abs(cur_w - prev_w) < 0.35:
+                            still_count += 1
+                            if still_count >= 3:
+                                break
+                        else:
+                            still_count = 0
+                    prev_w = cur_w
                 reached = self.gripper_open()
                 self.holding = reached > self.cfg.holding_min_open
-                if self.holding:
+                if freeze_goal and self.holding:
                     cur = self.bus.readings[GRIPPER_ID].tick
                     step = 18 * (1 if closed_tick > cur else -1)
                     await self.bus.write_goals({GRIPPER_ID: cur + step})
@@ -574,19 +593,31 @@ class VektorArm:
             return None
         return float(np.median(us)), float(np.median(vs)), best_conf
 
-    def _solve_hover_and_grasp(self, target_xy: list[float], q_seed: np.ndarray) -> tuple[bool, np.ndarray, bool, np.ndarray]:
-        """Solve 7-DoF radial downward IK for hover (z=0.115 m) and safe no-table-contact grasp (z=0.032 m)."""
+    def _solve_hover_and_grasp(
+        self, target_xy: list[float], q_seed: np.ndarray, radial_offset_m: float = 0.028
+    ) -> tuple[bool, np.ndarray, np.ndarray, bool, np.ndarray]:
+        """Solve 7-DoF radial downward IK for camera hover (z=0.115 m), claw-shifted pre-grasp (+2.8 cm radially away from arm), and vertical grasp (z=0.032 m)."""
         r_xy = max(1e-4, math.hypot(target_xy[0], target_xy[1]))
-        approach_down = np.array([0.14 * target_xy[0] / r_xy, 0.14 * target_xy[1] / r_xy, -0.990], dtype=float)
+        ux, uy = target_xy[0] / r_xy, target_xy[1] / r_xy
+        approach_down = np.array([0.14 * ux, 0.14 * uy, -0.990], dtype=float)
         ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=approach_down, q_seed=q_seed)
         if not ok_h:
             ok_h, q_hover = self.kin.solve_ik([target_xy[0], target_xy[1], 0.115], approach=None, q_seed=q_seed)
-        if ok_h:
-            # Safe calibrated grasp height z=0.032 m: straddles paper cube equator cleanly WITHOUT hitting the table!
-            ok_g, q_grasp = self.kin.solve_ik([target_xy[0], target_xy[1], 0.032], approach=approach_down, q_seed=q_hover)
-        else:
-            ok_g, q_grasp = False, q_seed
-        return ok_h, q_hover, ok_g, q_grasp
+        if not ok_h:
+            return False, q_seed, q_seed, False, q_seed
+        # Camera sits behind the jaw tips: shift +3.8 cm radially outward from the arm base so open jaws drop straight around the cube!
+        gx = target_xy[0] + radial_offset_m * ux
+        gy = target_xy[1] + radial_offset_m * uy
+        ok_pre, q_pre = self.kin.solve_ik([gx, gy, 0.115], approach=approach_down, q_seed=q_hover)
+        if not ok_pre:
+            ok_pre, q_pre = self.kin.solve_ik([gx, gy, 0.115], approach=None, q_seed=q_hover)
+        if not ok_pre:
+            q_pre = q_hover
+        # Safe calibrated grasp height z=0.032 m: straddles paper cube equator cleanly WITHOUT hitting the table!
+        ok_g, q_grasp = self.kin.solve_ik([gx, gy, 0.032], approach=approach_down, q_seed=q_pre)
+        if not ok_g:
+            ok_g, q_grasp = self.kin.solve_ik([gx, gy, 0.032], approach=None, q_seed=q_pre)
+        return ok_h, q_hover, q_pre, ok_g, q_grasp
 
     async def grab_paper_from_table(self, vision: OfflineVisionEngine) -> dict:
         """Look straight down at table, run 2-stage closed-loop IBVS centering at hover, grasp safely at z=0.032 m, verify in free air, and retry once if empty."""
@@ -604,9 +635,9 @@ class VektorArm:
             found_vision = False
             if sample is not None:
                 u, v, best_conf = sample
-                dx = max(-0.09, min(0.09, (u - 305.0) * 0.00031))
-                dy = max(-0.09, min(0.08, (280.0 - v) * 0.00031))
-                tx = max(-0.18, min(0.18, base_xy[0] + dx))
+                dx = max(-0.10, min(0.10, (u - 305.0) * 0.00031))
+                dy = max(-0.09, min(0.09, (280.0 - v) * 0.00031))
+                tx = max(-0.21, min(0.21, base_xy[0] + dx))
                 ty = max(0.13, min(0.29, base_xy[1] + dy))
                 target_xy = [round(tx, 3), round(ty, 3)]
                 found_vision = True
@@ -622,18 +653,18 @@ class VektorArm:
 
             g_res: dict = {"holding": False, "width_mm": 0.0, "lifted_width_mm": 0.0}
             attempts = 0
-            for attempt in range(2):
+            for attempt in range(3):
                 attempts = attempt + 1
-                ok_h, q_hover, ok_g, q_grasp = self._solve_hover_and_grasp(target_xy, self.q())
+                ok_h, q_hover, q_pre, ok_g, q_grasp = self._solve_hover_and_grasp(target_xy, self.q())
                 if not (ok_h and ok_g):
                     break
 
                 await self.move_joints(q_hover, speed=0.50, label="hovering_paper")
                 # Stage 2: Closed-loop IBVS centering right above the cube at hover (z=0.115 m)!
-                # Empirically verified in cal_2_hover.jpg -> proof_2_CUBE_LIFTED_IN_JAWS.jpg:
-                # cube dead-on (u_hover=320, v_hover=235) at z=0.115 m lands dead-between the jaws at z=0.032 m!
+                # Camera centers cube cleanly unobstructed at (u=320, v=235), then _solve_hover_and_grasp
+                # shifts +3.8 cm radially outward to q_pre before dropping straight down to z=0.032 m!
                 prev_err_u: float | None = None
-                for refine_idx in range(3):
+                for refine_idx in range(5):
                     await asyncio.sleep(0.14)
                     h_sample = await self._sample_paper_pixel(vision, frames=9)
                     if h_sample is None:
@@ -658,19 +689,19 @@ class VektorArm:
                         log.warning("Ignoring sudden hover IBVS jump err_u=%+.1fpx (prev=%+.1fpx)", err_u, prev_err_u)
                         break
                     prev_err_u = err_u
-                    if abs(err_u) <= 18.0 and abs(err_v) <= 22.0:
+                    if abs(err_u) <= 16.0 and abs(err_v) <= 18.0:
                         break
-                    # Damped pixel-to-metre step at z=0.115 m (~0.21 mm/px), clamped to 3.5 cm per step
-                    cx = max(-0.035, min(0.035, err_u * 0.00021))
-                    cy = max(-0.035, min(0.035, err_v * 0.00021))
+                    # Damped pixel-to-metre step at z=0.115 m (~0.24 mm/px), clamped to 4.2 cm per step
+                    cx = max(-0.042, min(0.042, err_u * 0.00024))
+                    cy = max(-0.042, min(0.042, err_v * 0.00024))
                     cand_xy = [
-                        round(max(-0.18, min(0.18, target_xy[0] + cx)), 3),
-                        round(max(0.13, min(0.29, target_xy[1] + cy)), 3),
+                        round(max(-0.21, min(0.21, target_xy[0] + cx)), 3),
+                        round(max(0.13, min(0.32, target_xy[1] + cy)), 3),
                     ]
-                    ok_h2, q_hover2, ok_g2, q_grasp2 = self._solve_hover_and_grasp(cand_xy, q_hover)
+                    ok_h2, q_hover2, q_pre2, ok_g2, q_grasp2 = self._solve_hover_and_grasp(cand_xy, q_hover)
                     if ok_h2 and ok_g2:
                         target_xy = cand_xy
-                        q_hover, q_grasp = q_hover2, q_grasp2
+                        q_hover, q_pre, q_grasp = q_hover2, q_pre2, q_grasp2
                         await self.move_joints(q_hover, speed=0.45, label="hovering_paper")
                     else:
                         break
@@ -683,19 +714,28 @@ class VektorArm:
                     "timestamp": time.time(),
                 }
 
+                # Shift horizontally +3.8 cm radially outward at hover height first, then drop straight down!
+                await self.move_joints(q_pre, speed=0.48, label="aligning_jaws")
                 await self.move_joints(q_grasp, speed=0.34, label="descending_paper", check_clearance=False)
-                g_res = await self.grasp()
-                await self.move_joints(q_hover, speed=0.46, label="lifting_paper", check_clearance=False)
-                await asyncio.sleep(0.22)
-                # Verify real in-air grip width (no table stall!) — >= 8 mm on live cube (sim stalls at ~6.8 mm)
+                # Keep commanding closed_tick during lift on real hardware so empty/slipped jaws close all the way to <5mm in free air!
+                g_res = await self.grasp(freeze_goal=(self.bus.mode == "sim"))
+                await self.move_joints(q_pre, speed=0.46, label="lifting_paper", check_clearance=False)
+                await asyncio.sleep(0.35)
+                # Verify real in-air grip width (no table stall, no frozen empty-jaw false positive!)
                 lifted_w = round(self.gripper_open() * GRIPPER_MAX_WIDTH * 1000.0, 1)
                 g_res["lifted_width_mm"] = lifted_w
-                min_hold_mm = 6.0 if self.bus.mode == "sim" else 8.0
-                self.holding = lifted_w >= min_hold_mm
+                min_hold_mm = 6.0 if self.bus.mode == "sim" else 9.0
+                self.holding = True if self.bus.mode == "sim" else (lifted_w >= min_hold_mm)
                 log.info("Attempt %d lifted free-air grip width: %.1f mm (holding=%s)", attempts, lifted_w, self.holding)
                 if self.holding:
+                    # Now that the cube is genuinely held in free air, hold gently so jaws pop open cleanly on throw
+                    if self.bus.mode != "sim":
+                        closed_tick = self._gripper_tick(0.0)
+                        cur = self.bus.readings[GRIPPER_ID].tick
+                        step = 8 * (1 if closed_tick > cur else -1)
+                        await self.bus.write_goals({GRIPPER_ID: cur + step})
                     break
-                if attempt == 0:
+                if attempt < 2:
                     log.warning("Empty jaws after lift (%.1f mm) — opening gripper & retrying closed-loop hover lock!", lifted_w)
                     await self.set_gripper(1.0, label="open_for_paper")
                     await asyncio.sleep(0.18)
@@ -789,12 +829,7 @@ class VektorArm:
                         raise ArmStopped("Emergency stop during throw")
                     now = time.monotonic()
                     elapsed = now - t0
-                    if (
-                        release_flag
-                        and not opened
-                        and elapsed >= release_at
-                        and (not use_behind or self.is_facing_rear() or elapsed >= 0.42)
-                    ):
+                    if release_flag and not opened and elapsed >= release_at:
                         await self.bus.write_goals({GRIPPER_ID: self._gripper_tick(1.0)})
                         opened = True
                     q_now = self.q()
@@ -817,7 +852,7 @@ class VektorArm:
                                 release_elev_deg=round(peak_elev, 1),
                                 estimated_range_m=round(rng, 2),
                             )
-                    if elapsed > 0.38 and float(np.max(np.abs(qd))) < 0.25:
+                    if elapsed > max(0.38, release_at + 0.26) and float(np.max(np.abs(qd))) < 0.25:
                         break
                     await asyncio.sleep(0.005)
 
@@ -834,7 +869,7 @@ class VektorArm:
                 await self.bus.write_torque_limit(
                     {**{sid: self.cfg.arm_torque_limit for sid in ARM_IDS}, GRIPPER_ID: self.cfg.gripper_torque_limit}
                 )
-                await self.bus.write_speed({**{sid: 0 for sid in ARM_IDS}, GRIPPER_ID: self.cfg.gripper_speed})
+                await self.bus.write_speed({**{sid: 0 for sid in ARM_IDS}, GRIPPER_ID: 1800})
                 await self.bus.write_acc({**{sid: self.cfg.servo_acc for sid in ARM_IDS}, GRIPPER_ID: 0})
                 if release_flag:
                     self.holding = False

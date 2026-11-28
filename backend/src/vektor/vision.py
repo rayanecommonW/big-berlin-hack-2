@@ -299,27 +299,44 @@ class OfflineVisionEngine:
         jaws = ((gray < 55) & (poly_zone > 0)).astype(np.uint8) * 255
         jaws_halo = cv2.dilate(jaws, np.ones((13, 13), np.uint8))
 
-        # 2) Suppress false edges along the outer rim & cable protrusions of large robot-arm shadows (>2000 px),
-        # while keeping compact dark printed ink/creases on the cube (<1500 px)!
-        shadow_dark = (gray < 50).astype(np.uint8) * 255
-        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(shadow_dark, connectivity=8)
-        big_shadow = np.zeros_like(shadow_dark)
+        # 2) Suppress false edges ONLY on the outer silhouette boundary between the flat dark arm shadow and the bright desk,
+        # never erasing a textured paper cube sitting inside the arm's shadow!
+        desk_bright = (gray > 145).astype(np.uint8) * 255
+        arm_dark = (gray < 65).astype(np.uint8) * 255
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(arm_dark, connectivity=8)
+        big_shadow = np.zeros_like(arm_dark)
         for lbl in range(1, n_lbl):
-            if stats[lbl, cv2.CC_STAT_AREA] > 2000:
+            if stats[lbl, cv2.CC_STAT_AREA] > 2800:
                 big_shadow[labels == lbl] = 255
-        shadow_edge_band = cv2.morphologyEx(big_shadow, cv2.MORPH_GRADIENT, np.ones((11, 11), np.uint8))
+        shadow_rim = cv2.bitwise_and(
+            cv2.dilate(big_shadow, np.ones((11, 11), np.uint8)),
+            cv2.dilate(desk_bright, np.ones((11, 11), np.uint8)),
+        )
 
         clahe_gray = self._clahe.apply(gray)
         edges = cv2.Canny(clahe_gray, 42, 125)
         edges[jaws_halo > 0] = 0
-        edges[shadow_edge_band > 0] = 0
+        edges[shadow_rim > 0] = 0
         edens = cv2.blur((edges > 0).astype(np.float32), (25, 25))
 
-        # 3) Paper body: solid mid-tone 3D shaded paper (42..174 outside arm shadow) OR bright textured sticker face!
-        midtone = ((gray >= 42) & (gray <= 174) & (jaws_halo == 0) & (big_shadow == 0)).astype(np.uint8) * 255
+        # 3) Local contrast texture map: flat arm shadow has near-zero std (<6); crumpled/printed paper has high std (>22) even inside shadow!
+        g_f = clahe_gray.astype(np.float32)
+        loc_mean = cv2.blur(g_f, (19, 19))
+        loc_sq = cv2.blur(g_f * g_f, (19, 19))
+        loc_std = np.sqrt(np.maximum(0.0, loc_sq - loc_mean * loc_mean))
+        loc_std[jaws_halo > 0] = 0
+        loc_std[shadow_rim > 0] = 0
+
+        # Paper body: mid-tone shaded paper outside shadow OR high-contrast textured paper inside shadow OR bright printed sticker face!
+        midtone = ((gray >= 45) & (gray <= 174) & (jaws_halo == 0) & (big_shadow == 0)).astype(np.uint8) * 255
         midtone_solid = cv2.morphologyEx(midtone, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        bright_tex = ((gray > 140) & (edens > 0.085) & (jaws_halo == 0) & (shadow_edge_band == 0)).astype(np.uint8) * 255
-        paper_body = cv2.morphologyEx(cv2.bitwise_or(midtone_solid, bright_tex), cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
+        shadow_cube = ((loc_std > 22.0) & (edens > 0.085) & (jaws_halo == 0) & (shadow_rim == 0)).astype(np.uint8) * 255
+        bright_tex = ((gray > 140) & (edens > 0.085) & (jaws_halo == 0) & (shadow_rim == 0)).astype(np.uint8) * 255
+        paper_body = cv2.morphologyEx(
+            cv2.bitwise_or(midtone_solid, cv2.bitwise_or(shadow_cube, bright_tex)),
+            cv2.MORPH_CLOSE,
+            np.ones((19, 19), np.uint8),
+        )
         mdens = cv2.blur((paper_body > 0).astype(np.float32), (25, 25))
 
         mask = ((edens > 0.055) & (mdens > 0.24) & (jaws_halo == 0)).astype(np.uint8) * 255
@@ -341,12 +358,6 @@ class OfflineVisionEngine:
                 continue
             aspect = bh / max(1.0, float(bw))
             if not (0.45 <= aspect <= 2.3):
-                continue
-            # Reject protruding arm-cable shadows whose interior is mostly dark arm shadow with low mid-tone body
-            patch_g = gray[y : y + bh, x : x + bw]
-            sh_frac = float((big_shadow[y : y + bh, x : x + bw] > 0).mean())
-            mid_frac = float(((patch_g >= 55) & (patch_g <= 170)).mean())
-            if sh_frac > 0.55 and mid_frac < 0.22:
                 continue
             gy = y + y0
             cx = x + bw * 0.5
