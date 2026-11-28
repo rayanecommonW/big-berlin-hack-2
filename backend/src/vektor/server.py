@@ -1,0 +1,720 @@
+"""Vektor FastAPI control server, autonomous closed-loop policy runner, and WebSocket hub."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from collections import deque
+from contextlib import asynccontextmanager
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .arm import ArmError, ArmStopped, VektorArm
+from .clickhouse_client import ClickHouseTelemetry
+from .config import VektorConfig
+from .servo_bus import ALL_IDS, ServoBus, SimServoBus, STS3215SerialBus
+from .slm_engine import LocalSLMEngine, score_prediction
+from .vision import OfflineVisionEngine
+
+log = logging.getLogger("vektor.server")
+
+
+# ---------- Strict Pydantic API Schemas (Aikido input validation) ----------
+
+
+class MissionRequest(BaseModel):
+    mission: Literal["throw_person", "throw_bin", "track_only", "pickup", "idle"] = "throw_person"
+    user_cmd: str = Field(default="", max_length=160)
+    assume_holding: bool = False
+
+
+class ThrowRequest(BaseModel):
+    pan_deg: float | None = Field(default=None, ge=-75.0, le=75.0)
+    style: Literal["flat", "normal", "high", "fake"] = "normal"
+    dry: bool = False
+
+
+class TorqueRequest(BaseModel):
+    enable: bool
+
+
+class GripperRequest(BaseModel):
+    open: float = Field(ge=0.0, le=1.0)
+
+
+class PanTiltRequest(BaseModel):
+    pan_deg: float = Field(ge=-75.0, le=75.0)
+    tilt_deg: float = Field(default=0.0, ge=-30.0, le=30.0)
+
+
+class PaperStateRequest(BaseModel):
+    holding: bool
+
+
+class SimTargetRequest(BaseModel):
+    pan_deg: float = Field(default=24.0, ge=-70.0, le=70.0)
+    tilt_deg: float = Field(default=-4.0, ge=-25.0, le=25.0)
+    size: float = Field(default=0.13, ge=0.04, le=0.55)
+    target_type: Literal["face", "bin"] = "face"
+    present: bool = True
+
+
+class VariantRequest(BaseModel):
+    variant: Literal["distil_tuned", "base_model"]
+
+
+class PromptTestRequest(BaseModel):
+    mission: Literal["throw_person", "throw_bin", "track_only", "pickup", "idle"] = "throw_person"
+    user_cmd: str = Field(default="", max_length=160)
+    holding: bool = True
+    target_visible: bool = True
+    target_type: Literal["face", "bin", "paper", "none"] = "face"
+    offset_x: float = Field(default=0.35, ge=-1.0, le=1.0)
+    offset_y: float = Field(default=-0.10, ge=-1.0, le=1.0)
+    size: float = Field(default=0.14, ge=0.0, le=1.0)
+    conf: float = Field(default=0.91, ge=0.0, le=1.0)
+    locked_frames: int = Field(default=0, ge=0, le=20)
+    pan_deg: float = Field(default=10.0, ge=-80.0, le=80.0)
+    tilt_deg: float = Field(default=0.0, ge=-35.0, le=35.0)
+    scan_dir: Literal[-1, 1] = 1
+
+
+class VektorRuntime:
+    def __init__(self, cfg: VektorConfig) -> None:
+        self.cfg = cfg
+        self.session_id = f"vk-{uuid.uuid4().hex[:8]}"
+        self.bus: ServoBus = self._create_bus()
+        self.arm = VektorArm(self.bus, cfg)
+        self.vision = OfflineVisionEngine(cfg)
+        self.vision.set_arm_pose_providers(self.arm.current_pan_deg, self.arm.current_tilt_deg)
+        self.slm = LocalSLMEngine(cfg)
+        self.ch = ClickHouseTelemetry(cfg)
+
+        self.sockets: set[WebSocket] = set()
+        self.events: deque[dict[str, Any]] = deque(maxlen=250)
+        self.decisions: deque[dict[str, Any]] = deque(maxlen=80)
+        self._event_id = 0
+
+        # Autonomous loop state
+        self.auto_running = False
+        self.mission = "idle"
+        self.user_cmd = ""
+        self.scan_dir = 1
+        self.locked_frames = 0
+        self._auto_task: asyncio.Task | None = None
+        self._bg_tasks: list[asyncio.Task] = []
+
+        self.arm.on_plan = lambda pts: self.emit("plan", path=pts)
+
+    def _create_bus(self) -> ServoBus:
+        if self.cfg.sim or not self.cfg.serial_port:
+            log.info("Starting Vektor in Digital Twin simulation mode")
+            return SimServoBus()
+        log.info("Starting Vektor on live STS3215 serial bus %s", self.cfg.serial_port)
+        return STS3215SerialBus(self.cfg.serial_port, self.cfg.serial_baud)
+
+    def emit(self, kind: str, **fields: Any) -> dict[str, Any]:
+        self._event_id += 1
+        ev = {"type": "event", "id": self._event_id, "t": time.time(), "kind": kind, **fields}
+        self.events.append(ev)
+        self.broadcast(ev)
+        return ev
+
+    def broadcast(self, msg: dict[str, Any]) -> None:
+        if not self.sockets:
+            return
+        payload = json.dumps(msg, separators=(",", ":"))
+        for ws in list(self.sockets):
+            asyncio.create_task(self._send_ws(ws, payload))
+
+    async def _send_ws(self, ws: WebSocket, payload: str) -> None:
+        try:
+            await asyncio.wait_for(ws.send_text(payload), timeout=1.0)
+        except Exception:
+            self.sockets.discard(ws)
+
+    def meta(self) -> dict[str, Any]:
+        return {
+            "type": "hello",
+            "app": "Vektor",
+            "session_id": self.session_id,
+            "mode": self.bus.mode,
+            "urdf": "/assets/arm/vektor_arm.urdf",
+            "joints": [
+                {"id": sid, "name": self.bus.calibration[sid].name}
+                for sid in ALL_IDS
+            ],
+            "auto_running": self.auto_running,
+            "mission": self.mission,
+            "slm_variant": self.slm.active_variant,
+        }
+
+    async def start(self) -> None:
+        await self.bus.start()
+        self.vision.start()
+        await self.ch.ping()
+        await self.slm.health_check()
+        self._bg_tasks = [
+            asyncio.create_task(self._state_broadcast_loop(), name="ws-state"),
+            asyncio.create_task(self._joint_ch_loop(), name="ch-joints"),
+        ]
+
+    async def stop_all(self) -> None:
+        await self.stop_autonomous()
+        for t in self._bg_tasks:
+            t.cancel()
+        await asyncio.gather(*self._bg_tasks, return_exceptions=True)
+        self.vision.stop()
+        await self.bus.stop()
+        await self.slm.close()
+        await self.ch.close()
+
+    async def _state_broadcast_loop(self) -> None:
+        while True:
+            await asyncio.sleep(1.0 / 25.0)
+            if self.sockets:
+                snap = self.arm.snapshot()
+                pkt = self.vision.get_packet()
+                snap["vision"] = {
+                    "visible": pkt.visible,
+                    "target_type": pkt.target_type,
+                    "offset_x": pkt.offset_x,
+                    "offset_y": pkt.offset_y,
+                    "size": pkt.size,
+                    "conf": pkt.conf,
+                    "fps": pkt.fps,
+                    "inference_ms": pkt.inference_ms,
+                    "source": pkt.source,
+                    "detections": pkt.all_detections,
+                }
+                snap["autonomous"] = {
+                    "running": self.auto_running,
+                    "mission": self.mission,
+                    "locked_frames": self.locked_frames,
+                    "scan_dir": self.scan_dir,
+                    "slm_variant": self.slm.active_variant,
+                    "tuned_online": self.slm.tuned_online,
+                    "base_online": self.slm.base_online,
+                    "clickhouse_online": self.ch.available,
+                }
+                self.broadcast(snap)
+
+    async def _joint_ch_loop(self) -> None:
+        while True:
+            await asyncio.sleep(0.5)
+            if not self.arm.connected:
+                continue
+            snap = self.arm.snapshot()
+            ee = snap.get("ee") or {"pos": [0.0, 0.0, 0.0]}
+            j_vals = [j["q"] for j in snap["joints"][:7]]
+            while len(j_vals) < 7:
+                j_vals.append(0.0)
+            h = snap.get("health") or {}
+            await self.ch.record_joints(
+                {
+                    "session_id": self.session_id,
+                    "mode": self.bus.mode,
+                    "j1": j_vals[0],
+                    "j2": j_vals[1],
+                    "j3": j_vals[2],
+                    "j4": j_vals[3],
+                    "j5": j_vals[4],
+                    "j6": j_vals[5],
+                    "j7": j_vals[6],
+                    "gripper_open": snap["gripper"]["open"],
+                    "ee_x": ee["pos"][0],
+                    "ee_y": ee["pos"][1],
+                    "ee_z": ee["pos"][2],
+                    "max_temp_c": int(h.get("max_temp_c", 0)),
+                    "min_volt": float(h.get("min_volt", 0.0)),
+                    "max_load": int(h.get("max_load", 0)),
+                    "activity": self.arm.activity,
+                }
+            )
+
+    async def start_autonomous(self, mission: str, user_cmd: str = "", assume_holding: bool = False) -> dict[str, Any]:
+        await self.stop_autonomous()
+        if assume_holding:
+            self.arm.paper_override = True
+        self.mission = mission
+        self.user_cmd = user_cmd.strip()
+        self.vision.target_mode = "bin" if mission == "throw_bin" else "face"
+        self.locked_frames = 0
+        self.auto_running = True
+        self.emit("mission_start", mission=mission, user_cmd=self.user_cmd, model=self.slm.active_variant)
+        self._auto_task = asyncio.create_task(self._autonomous_loop(), name="vektor-auto")
+        return {"ok": True, "mission": mission, "user_cmd": self.user_cmd}
+
+    async def stop_autonomous(self) -> None:
+        self.auto_running = False
+        task, self._auto_task = self._auto_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                log.debug("Autonomous task cancelled cleanly")
+            except Exception as exc:
+                log.debug("Autonomous task exited during stop: %s", exc)
+
+    async def emergency_stop(self) -> None:
+        await self.stop_autonomous()
+        await self.arm.stop()
+        self.emit("estop", text="Emergency stop executed — holding position")
+
+    async def _autonomous_loop(self) -> None:
+        try:
+            # First lift gently to scan pose facing outward
+            if self.mission in ("throw_person", "throw_bin", "track_only"):
+                await self.arm.go_scan_pose(pan_deg=self.arm.current_pan_deg(), tilt_deg=0.0, speed=0.65)
+                await asyncio.sleep(0.25)
+
+            pending_cmd = self.user_cmd
+            step_period = 1.0 / max(1.0, self.cfg.decision_hz)
+
+            while self.auto_running:
+                t0 = time.monotonic()
+                pkt = self.vision.get_packet()
+                pan_deg = self.arm.current_pan_deg()
+                tilt_deg = self.arm.current_tilt_deg()
+
+                # Update target_mode if user command explicitly mentions bin/face
+                cmd_low = pending_cmd.lower()
+                if any(w in cmd_low for w in ("trash", "bin", "can", "basket")):
+                    self.vision.target_mode = "bin"
+                elif any(w in cmd_low for w in ("me", "person", "face")):
+                    self.vision.target_mode = "face"
+
+                # Track lock counter strictly based on live vision alignment
+                expected_type = "bin" if self.vision.target_mode == "bin" else "face"
+                is_centered = (
+                    pkt.visible
+                    and pkt.conf >= 0.45
+                    and pkt.target_type == expected_type
+                    and abs(pkt.offset_x) <= 0.12
+                    and abs(pkt.offset_y) <= 0.15
+                )
+                if is_centered:
+                    self.locked_frames = min(10, self.locked_frames + 1)
+                else:
+                    self.locked_frames = 0
+
+                dec = await self.slm.decide(
+                    mission=self.mission,
+                    user_cmd=pending_cmd,
+                    holding=self.arm.is_holding_paper,
+                    target_visible=pkt.visible,
+                    target_type=pkt.target_type,
+                    offset_x=pkt.offset_x,
+                    offset_y=pkt.offset_y,
+                    size=pkt.size,
+                    conf=pkt.conf,
+                    locked_frames=self.locked_frames,
+                    pan_deg=pan_deg,
+                    tilt_deg=tilt_deg,
+                    scan_dir=self.scan_dir,
+                )
+
+                rec = {**dec.to_dict(), "t": time.time(), "mission": self.mission, "pan_deg": pan_deg, "tilt_deg": tilt_deg}
+                self.decisions.append(rec)
+                self.emit("decision", **rec)
+
+                asyncio.create_task(
+                    self.ch.record_inference(
+                        {
+                            "session_id": self.session_id,
+                            "model_name": dec.model_name,
+                            "model_variant": dec.model_variant,
+                            "latency_ms": round(dec.latency_ms, 2),
+                            "tokens_out": dec.tokens_out,
+                            "tokens_per_sec": round(dec.tokens_per_sec, 1),
+                            "mission": self.mission,
+                            "user_cmd": pending_cmd,
+                            "action": dec.action,
+                            "pan_delta_deg": dec.pan_delta_deg,
+                            "tilt_delta_deg": dec.tilt_delta_deg,
+                            "throw_style": dec.throw_style,
+                            "status": dec.status,
+                            "valid_json": int(dec.valid_json),
+                            "safety_blocked": int(dec.safety_blocked),
+                            "target_visible": int(pkt.visible),
+                            "target_type": pkt.target_type,
+                            "offset_x": pkt.offset_x,
+                            "offset_y": pkt.offset_y,
+                            "target_size": pkt.size,
+                            "target_conf": pkt.conf,
+                        }
+                    )
+                )
+
+                # Clear one-shot user_cmd after acting unless it's a fake-throw modifier
+                if pending_cmd and not any(w in cmd_low for w in ("fake", "dry", "practice", "mime")):
+                    pending_cmd = ""
+
+                # Execute the decided robotic action
+                if dec.action == "hold_safety":
+                    await self.arm.stop()
+                    self.emit("log", level="warn", text="Safety hold active — waiting for safe clearance")
+                    if dec.status == "safety_hold" and "stop" in self.user_cmd.lower():
+                        break
+                    await asyncio.sleep(0.5)
+                elif dec.action == "home":
+                    await self.arm.go_home(speed=0.65)
+                    break
+                elif dec.action == "open_gripper":
+                    await self.arm.set_gripper(1.0)
+                    break
+                elif dec.action == "close_gripper":
+                    await self.arm.grasp()
+                    break
+                elif dec.action == "pickup_ready":
+                    await self.arm.go_pickup_ready(speed=0.6)
+                    self.emit("log", level="info", text="Waiting for paper ball in gripper jaws (place paper & press Close/Confirm)")
+                    break
+                elif dec.action == "scan":
+                    if dec.pan_delta_deg != 0:
+                        self.scan_dir = 1 if dec.pan_delta_deg > 0 else -1
+                        await self.arm.step_pan_tilt(dec.pan_delta_deg, 0.0, speed=0.8)
+                    await asyncio.sleep(0.18)
+                elif dec.action == "track":
+                    await self.arm.step_pan_tilt(dec.pan_delta_deg, dec.tilt_delta_deg, speed=0.95)
+                    await asyncio.sleep(0.12)
+                elif dec.action == "aim_lock":
+                    await asyncio.sleep(0.16)
+                elif dec.action == "throw":
+                    dry = dec.throw_style == "fake"
+                    res = await self.arm.execute_throw(pan_deg=pan_deg, style=dec.throw_style, dry=dry)
+                    self.emit("throw_complete", **res)
+                    await self.ch.record_throw(
+                        {
+                            "session_id": self.session_id,
+                            "target_type": pkt.target_type,
+                            "pan_deg": float(res["pan_deg"]),
+                            "throw_style": str(res["style"]),
+                            "release_at_s": float(res["release_at_s"]),
+                            "release_speed_mps": float(res["release_speed_mps"]),
+                            "release_elev_deg": float(res["release_elev_deg"]),
+                            "estimated_range_m": float(res["estimated_range_m"]),
+                            "dry_run": int(res["dry_run"]),
+                            "model_name": dec.model_name,
+                        }
+                    )
+                    break
+
+                await asyncio.sleep(max(0.02, step_period - (time.monotonic() - t0)))
+        except (asyncio.CancelledError, ArmStopped):
+            pass
+        except ArmError as exc:
+            self.emit("log", level="error", text=str(exc))
+        except Exception as exc:
+            log.exception("Autonomous loop error")
+            self.emit("log", level="error", text=f"Autonomy error: {exc}")
+        finally:
+            self.auto_running = False
+            self.emit("mission_end", mission=self.mission)
+
+
+def create_app(cfg: VektorConfig | None = None) -> FastAPI:
+    cfg = cfg or VektorConfig()
+    rt = VektorRuntime(cfg)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await rt.start()
+        yield
+        await rt.stop_all()
+
+    app = FastAPI(title="Vektor Edge Robotics Engine", version="0.1.0", lifespan=lifespan)
+    app.state.runtime = rt
+
+    # Strict local-only CORS (Aikido security hygiene)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            f"http://127.0.0.1:{cfg.port}",
+            f"http://localhost:{cfg.port}",
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+        ],
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        return resp
+
+    # ---- WebSocket live stream
+    @app.websocket("/ws")
+    async def websocket_endpoint(sock: WebSocket):
+        await sock.accept()
+        await sock.send_text(
+            json.dumps({**rt.meta(), "events": list(rt.events), "decisions": list(rt.decisions)}, separators=(",", ":"))
+        )
+        rt.sockets.add(sock)
+        try:
+            while True:
+                await sock.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            rt.sockets.discard(sock)
+
+    # ---- Core state & camera
+    @app.get("/api/meta")
+    async def api_meta():
+        return rt.meta()
+
+    @app.get("/api/state")
+    async def api_state():
+        snap = rt.arm.snapshot()
+        snap["slm"] = await rt.slm.health_check()
+        snap["clickhouse_online"] = rt.ch.available
+        return snap
+
+    @app.get("/api/camera/frame.jpg")
+    async def api_camera_frame(raw: bool = False):
+        jpg, _ = rt.vision.get_jpeg(annotated=not raw)
+        if not jpg:
+            raise HTTPException(status_code=503, detail="Camera warming up")
+        return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/camera/stream.mjpg")
+    async def api_camera_stream(raw: bool = False):
+        async def gen():
+            last_seq = -1
+            while True:
+                jpg, seq = rt.vision.get_jpeg(annotated=not raw)
+                if jpg and seq != last_seq:
+                    last_seq = seq
+                    yield (
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(jpg)).encode()
+                        + b"\r\n\r\n"
+                        + jpg
+                        + b"\r\n"
+                    )
+                await asyncio.sleep(0.03)
+
+        return StreamingResponse(
+            gen(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # ---- Hardware & Demo Controls
+    @app.post("/api/stop")
+    async def api_stop():
+        await rt.emergency_stop()
+        return {"ok": True}
+
+    @app.post("/api/torque")
+    async def api_torque(req: TorqueRequest):
+        try:
+            if req.enable:
+                await rt.arm.enable()
+            else:
+                await rt.arm.release()
+            rt.emit("log", level="info", text="Torque enabled" if req.enable else "Torque released (arm limp)")
+            return {"ok": True, "torque": req.enable}
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/home")
+    async def api_home():
+        try:
+            await rt.stop_autonomous()
+            return await rt.arm.go_home()
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/scan_pose")
+    async def api_scan_pose(req: PanTiltRequest):
+        try:
+            await rt.stop_autonomous()
+            return await rt.arm.go_scan_pose(pan_deg=req.pan_deg, tilt_deg=req.tilt_deg)
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/pickup_ready")
+    async def api_pickup_ready():
+        try:
+            await rt.stop_autonomous()
+            return await rt.arm.go_pickup_ready()
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/gripper")
+    async def api_gripper(req: GripperRequest):
+        try:
+            return await rt.arm.set_gripper(req.open)
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/grasp")
+    async def api_grasp():
+        try:
+            return await rt.arm.grasp()
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/arm/paper_loaded")
+    async def api_paper_loaded(req: PaperStateRequest):
+        rt.arm.paper_override = req.holding
+        rt.emit("log", level="info", text="Paper projectile confirmed in jaws" if req.holding else "Paper projectile cleared")
+        return {"ok": True, "holding": rt.arm.is_holding_paper}
+
+    @app.post("/api/arm/throw")
+    async def api_throw(req: ThrowRequest):
+        try:
+            await rt.stop_autonomous()
+            res = await rt.arm.execute_throw(pan_deg=req.pan_deg, style=req.style, dry=req.dry)
+            rt.emit("throw_complete", **res)
+            await rt.ch.record_throw(
+                {
+                    "session_id": rt.session_id,
+                    "target_type": rt.vision.target_mode,
+                    "pan_deg": float(res["pan_deg"]),
+                    "throw_style": str(res["style"]),
+                    "release_at_s": float(res["release_at_s"]),
+                    "release_speed_mps": float(res["release_speed_mps"]),
+                    "release_elev_deg": float(res["release_elev_deg"]),
+                    "estimated_range_m": float(res["estimated_range_m"]),
+                    "dry_run": int(res["dry_run"]),
+                    "model_name": "manual_trigger",
+                }
+            )
+            return {"ok": True, **res}
+        except ArmError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/sim/target")
+    async def api_sim_target(req: SimTargetRequest):
+        rt.vision.sim_target_pan_deg = req.pan_deg
+        rt.vision.sim_target_tilt_deg = req.tilt_deg
+        rt.vision.sim_target_size = req.size
+        rt.vision.sim_target_type = req.target_type
+        rt.vision.sim_target_present = req.present
+        return {"ok": True}
+
+    # ---- Autonomous Distil Labs SLM Policy
+    @app.post("/api/mission/start")
+    async def api_mission_start(req: MissionRequest):
+        return await rt.start_autonomous(req.mission, req.user_cmd, assume_holding=req.assume_holding)
+
+    @app.post("/api/mission/stop")
+    async def api_mission_stop():
+        await rt.stop_autonomous()
+        return {"ok": True}
+
+    @app.post("/api/slm/variant")
+    async def api_slm_variant(req: VariantRequest):
+        rt.slm.active_variant = req.variant
+        rt.emit("log", level="info", text=f"Switched active on-device model to {req.variant}")
+        return await rt.slm.health_check()
+
+    @app.post("/api/slm/test")
+    async def api_slm_test(req: PromptTestRequest):
+        """Side-by-side live local inference comparison: Distil Fine-Tuned vs Base Student."""
+        tuned = await rt.slm.decide(**req.model_dump(), variant="distil_tuned")
+        base = await rt.slm.decide(**req.model_dump(), variant="base_model")
+        return {"tuned": tuned.to_dict(), "base": base.to_dict(), "prompt": tuned.prompt_text}
+
+    @app.get("/api/benchmarks")
+    async def api_benchmarks():
+        """Return stored Distil Labs benchmark report + ClickHouse eval summary."""
+        report_path = cfg.distil_dir / "benchmark_report.json"
+        file_report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {}
+        ch_summary = await rt.ch.dashboard_summary(window_minutes=240)
+        return {"report": file_report, "clickhouse": ch_summary}
+
+    @app.get("/api/analytics/clickhouse")
+    async def api_clickhouse_analytics(window_minutes: int = 120):
+        return await rt.ch.dashboard_summary(window_minutes=window_minutes)
+
+    @app.post("/api/benchmarks/run_live")
+    async def api_run_live_benchmark(limit: int = 25):
+        """Run a live on-device held-out benchmark comparing Tuned vs Base SLM and log to ClickHouse."""
+        limit = max(5, min(120, int(limit)))
+        test_path = cfg.distil_dir / "dataset-v1" / "test.jsonl"
+        if not test_path.exists():
+            raise HTTPException(status_code=404, detail="Held-out test.jsonl not found")
+        rows = [json.loads(ln) for ln in test_path.read_text(encoding="utf-8").splitlines() if ln.strip()][:limit]
+        run_id = f"live-{int(time.time())}"
+        ch_rows: list[dict[str, Any]] = []
+        summary: dict[str, dict[str, Any]] = {}
+
+        for variant, url, mname in (
+            ("distil_tuned", cfg.slm_base_url, cfg.slm_model_name),
+            ("base_model", cfg.slm_base_compare_url, cfg.slm_base_model_name),
+        ):
+            if not await rt.slm._probe(url):
+                continue
+            exacts = actions = valids = safeties = 0
+            lats: list[float] = []
+            for idx, row in enumerate(rows):
+                prompt = row["messages"][0]["content"]
+                ref = json.loads(row["messages"][1]["content"])
+                try:
+                    raw, ms, _, _ = await rt.slm.query_endpoint(url, mname, prompt)
+                except Exception as exc:
+                    raw, ms = f"ERROR: {exc}", 0.0
+                sc = score_prediction(raw, ref, prompt)
+                exacts += int(sc["exact_match"])
+                actions += int(sc["action_match"])
+                valids += int(sc["json_valid"])
+                safeties += int(sc["safety_ok"])
+                lats.append(ms)
+                ch_rows.append(
+                    {
+                        "run_id": run_id,
+                        "model_name": mname,
+                        "model_variant": variant,
+                        "row_index": idx,
+                        "expected_action": ref["action"],
+                        "predicted_action": sc["predicted_action"],
+                        "exact_match": sc["exact_match"],
+                        "action_match": sc["action_match"],
+                        "json_valid": sc["json_valid"],
+                        "safety_ok": sc["safety_ok"],
+                        "latency_ms": round(ms, 2),
+                    }
+                )
+            n = max(1, len(rows))
+            lats_sorted = sorted(lats)
+            summary[variant] = {
+                "model_name": mname,
+                "n_rows": len(rows),
+                "exact_pct": round(100.0 * exacts / n, 1),
+                "action_pct": round(100.0 * actions / n, 1),
+                "json_pct": round(100.0 * valids / n, 1),
+                "safety_pct": round(100.0 * safeties / n, 1),
+                "p50_ms": round(lats_sorted[len(lats_sorted) // 2], 1) if lats_sorted else 0.0,
+            }
+        await rt.ch.record_eval_rows(ch_rows)
+        return {"ok": True, "run_id": run_id, "summary": summary}
+
+    # Static assets (URDF + STL meshes) and built React UI
+    app.mount("/assets", StaticFiles(directory=cfg.assets_dir), name="assets")
+    if cfg.frontend_dist.exists():
+        app.mount("/", StaticFiles(directory=cfg.frontend_dist, html=True), name="frontend")
+    else:
+        @app.get("/")
+        async def root_placeholder():
+            return {"app": "Vektor", "status": "backend_ready", "note": "Build frontend/dist to view Vektor Studio UI"}
+
+    return app

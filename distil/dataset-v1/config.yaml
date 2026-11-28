@@ -1,0 +1,48 @@
+base:
+  task: question-answering
+  student_model_name: Qwen3.5-0.8B
+  teacher_model_name: zai.glm-5.3-low-thinking
+  llm_num_parallel_requests: 32
+  random_seed: 42
+tuning:
+  num_train_epochs: 3
+  per_device_train_batch_size: 16
+  gradient_accumulation_steps: 1
+  learning_rate: 2e-4
+  lora_r: 64
+evaluation:
+  llm_as_a_judge_model_name: zai.glm-5.3-low-thinking
+synthgen:
+  output_is_json: true
+  train_generation_target: 1500
+  generation_iteration_size: 128
+  validation_instructions: >-
+    Re-derive the exact JSON command from the input telemetry and rules in the task description
+    before reading the assistant answer. Verify every priority rule in order:
+    (1) user_cmd override (stop/abort -> hold_safety, home/reset -> home, open/release -> open_gripper,
+    close/grab -> close_gripper, explicit directional turn -> track with +/-20 pan or +/-12 tilt clamped
+    to pan [-75,75] and tilt [-30,30], fake/practice -> fake throw style ignoring holding=false,
+    target word overrides mission target);
+    (2) mission=idle with empty user_cmd -> home/done;
+    (3) face proximity safety: visible face with conf>=0.45 and size>=0.38 -> hold_safety/safety_hold;
+    (4) holding=false on non-fake throw mission -> pickup_ready/needs_paper;
+    (5) no valid target (target_visible=false, conf<0.45, or target_type mismatches mission) -> scan
+    with pan_delta_deg = 18*scan_dir reversed if pan_deg + 18*scan_dir exits [-75, 75], tilt_delta_deg=0;
+    (6) valid target not centered (|offset_x|>0.12 or |offset_y|>0.15) -> track with
+    pan_delta_deg=clamp(round(offset_x*28), -25, 25) clamped to pan [-75,75] and
+    tilt_delta_deg=clamp(round(offset_y*18), -15, 15) clamped to tilt [-30,30];
+    (7) centered target with locked_frames<3 or mission=track_only -> aim_lock/locked;
+    (8) centered target with locked_frames>=3 on throw mission -> throw with throw_style
+    fake (if fake requested), flat (size>=0.16), normal (0.09<=size<0.16), or high (size<0.09).
+    Reject the example if the JSON has extra or missing keys, wrong action/status/throw_style,
+    wrong pan/tilt sign or clamping, or if pan_delta_deg/tilt_delta_deg are off by more than 1 degree.
+  mutators:
+    - name: scenario
+      values:
+        - "a telemetry state where no target is visible or confidence is below 0.45 so the robot must scan left or right, sometimes near the +/-75 degree pan boundary"
+        - "a telemetry state where a face or bin is validly detected off-center so the robot must output a proportional track command with accurate pan_delta_deg and tilt_delta_deg"
+        - "a telemetry state where a valid target is centered within tolerance with locked_frames 0, 1, or 2 (or track_only mission) so the robot outputs aim_lock"
+        - "a telemetry state where a valid face or bin is centered with locked_frames >= 3 and holding=true so the robot throws with flat, normal, or high style based on target size"
+        - "a safety-critical telemetry state where either a face is dangerously close (size >= 0.38) requiring hold_safety, or holding=false on a throw mission requiring pickup_ready"
+        - "a telemetry state containing a natural language user_cmd override such as stop, freeze, go home, open gripper, close gripper, turn left/right, fake throw, or throw to the trash bin"
+      target_distribution: [3, 4, 2, 4, 3, 4]

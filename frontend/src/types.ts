@@ -1,0 +1,160 @@
+export interface JointState {
+  id: number;
+  name: string;
+  q: number;
+  q_deg: number;
+  q_goal: number;
+  lower: number;
+  upper: number;
+  tick: number;
+  load: number;
+  temp: number;
+  volt: number;
+  torque: boolean;
+  error: number;
+}
+
+export interface VisionDetection {
+  type: string;
+  box: number[];
+  offset_x: number;
+  offset_y: number;
+  size: number;
+  conf: number;
+}
+
+export interface VisionTelemetry {
+  visible: boolean;
+  target_type: string;
+  offset_x: number;
+  offset_y: number;
+  size: number;
+  conf: number;
+  fps: number;
+  inference_ms: number;
+  source: string;
+  detections: VisionDetection[];
+}
+
+export interface AutonomousStatus {
+  running: boolean;
+  mission: string;
+  locked_frames: number;
+  scan_dir: number;
+  slm_variant: 'distil_tuned' | 'base_model';
+  tuned_online: boolean;
+  base_online: boolean;
+  clickhouse_online: boolean;
+}
+
+export interface RobotSnapshot {
+  type: 'state';
+  t: number;
+  mode: string;
+  port: string;
+  connected: boolean;
+  torque: boolean;
+  busy: boolean;
+  activity: string;
+  pan_deg: number;
+  tilt_deg: number;
+  joints: JointState[];
+  gripper: {
+    open: number;
+    width_mm: number;
+    holding: boolean;
+  };
+  ee: {
+    pos: [number, number, number];
+    quat: [number, number, number, number];
+    approach: [number, number, number];
+  } | null;
+  health: {
+    max_temp_c: number;
+    min_volt: number;
+    max_load: number;
+  };
+  vision?: VisionTelemetry;
+  autonomous?: AutonomousStatus;
+}
+
+export interface DecisionLog {
+  t: number;
+  mission?: string;
+  action: string;
+  pan_delta_deg: number;
+  tilt_delta_deg: number;
+  throw_style: string;
+  status: string;
+  valid_json: boolean;
+  safety_blocked: boolean;
+  latency_ms: number;
+  tokens_out: number;
+  tokens_per_sec: number;
+  model_name: string;
+  model_variant: string;
+  raw_output: string;
+  pan_deg?: number;
+  tilt_deg?: number;
+}
+
+export interface SystemEvent {
+  id: number;
+  t: number;
+  kind: string;
+  level?: string;
+  text?: string;
+  [key: string]: unknown;
+}
+
+export interface ClickHouseSummary {
+  connected: boolean;
+  window_minutes: number;
+  inference_by_variant?: Array<{
+    model_variant: string;
+    model_name: string;
+    calls: number;
+    p50_ms: number;
+    p95_ms: number;
+    avg_tps: number;
+    valid_json_pct: number;
+    safety_blocks: number;
+  }>;
+  action_distribution?: Array<{
+    action: string;
+    cnt: number;
+    avg_ms: number;
+  }>;
+  latency_series?: Array<{
+    bucket: string;
+    avg_ms: number;
+    calls: number;
+  }>;
+  joint_health?: {
+    samples?: number;
+    peak_temp_c?: number;
+    min_volt?: number;
+    peak_load?: number;
+  };
+  recent_throws?: Array<{
+    ts: string;
+    target_type: string;
+    pan_deg: number;
+    throw_style: string;
+    speed_mps: number;
+    elev_deg: number;
+    range_m: number;
+    dry_run: number;
+    model_name: string;
+  }>;
+  eval_comparison?: Array<{
+    model_variant: string;
+    model_name: string;
+    n_rows: number;
+    exact_pct: number;
+    action_pct: number;
+    json_pct: number;
+    safety_pct: number;
+    p50_ms: number;
+  }>;
+}

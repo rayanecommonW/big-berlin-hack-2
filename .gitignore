@@ -1,0 +1,27 @@
+# Python & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Secrets & local config
+.env
+*.key
+*.pem
+
+# Large downloaded/converted ML model weights & tools
+models/tools/
+models/slm/
+models/vision/*_test.jpg
+distil/smoke-out/
+distil/slm-*/
+distil/*.tar
+
+# OS / Editor
+.DS_Store
+*.log
