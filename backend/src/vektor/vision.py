@@ -479,50 +479,44 @@ class OfflineVisionEngine:
         cx, cy = w // 2, h // 2
         rx, ry = int(0.12 * w * 0.5), int(0.15 * h * 0.5)
         locked = primary is not None and abs(primary.offset_x) <= 0.12 and abs(primary.offset_y) <= 0.15
-        ret_col = (129, 185, 16) if locked else (180, 196, 212)
+        ret_col = (255, 255, 255) if locked else (195, 195, 195)
         cv2.rectangle(out, (cx - rx, cy - ry), (cx + rx, cy + ry), ret_col, 1, cv2.LINE_AA)
-        cv2.line(out, (cx - 12, cy), (cx + 12, cy), ret_col, 1, cv2.LINE_AA)
-        cv2.line(out, (cx, cy - 12), (cx, cy + 12), ret_col, 1, cv2.LINE_AA)
+        cv2.line(out, (cx - 10, cy), (cx + 10, cy), ret_col, 1, cv2.LINE_AA)
+        cv2.line(out, (cx, cy - 10), (cx, cy + 10), ret_col, 1, cv2.LINE_AA)
 
         for d in dets:
             x1, y1, x2, y2 = d.box
             is_prim = primary is d
-            if d.target_type == "face" and d.size >= 0.38:
-                col = (60, 76, 239)
-            elif is_prim and locked:
-                col = (129, 185, 16)
-            elif is_prim:
-                col = (22, 115, 249)
-            else:
-                col = (140, 150, 165)
-            bl = max(10, min(24, (x2 - x1) // 4))
+            col = (255, 255, 255) if is_prim else (155, 155, 155)
+            bl = max(10, min(22, (x2 - x1) // 4))
             for px, py, dx, dy in ((x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)):
-                cv2.line(out, (px, py), (px + dx * bl, py), col, 2, cv2.LINE_AA)
-                cv2.line(out, (px, py), (px, py + dy * bl), col, 2, cv2.LINE_AA)
-            d_txt = f" ~{depth_m:.2f}m" if (is_prim and depth_m is not None) else ""
-            label = f"{d.target_type.upper()} {d.conf:.2f}{d_txt} dx={d.offset_x:+.2f}"
-            cv2.rectangle(out, (x1, max(0, y1 - 22)), (min(w - 1, x1 + len(label) * 7 + 10), y1), (12, 15, 22), -1)
-            cv2.putText(out, label, (x1 + 5, max(15, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1, cv2.LINE_AA)
+                cv2.line(out, (px, py), (px + dx * bl, py), col, 2 if is_prim else 1, cv2.LINE_AA)
+                cv2.line(out, (px, py), (px, py + dy * bl), col, 2 if is_prim else 1, cv2.LINE_AA)
+            d_txt = f" {depth_m:.2f}m" if (is_prim and depth_m is not None) else ""
+            label = f"{d.target_type} {d.conf:.2f}{d_txt}"
+            bg_col = (255, 255, 255) if (is_prim and locked) else (0, 0, 0)
+            fg_col = (0, 0, 0) if (is_prim and locked) else (255, 255, 255)
+            cv2.rectangle(out, (x1, max(0, y1 - 20)), (min(w - 1, x1 + len(label) * 7 + 10), y1), bg_col, -1)
+            cv2.putText(out, label, (x1 + 5, max(14, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.40, fg_col, 1, cv2.LINE_AA)
             for lx, ly in d.landmarks:
-                cv2.circle(out, (lx, ly), 2, (212, 182, 6), -1, cv2.LINE_AA)
+                cv2.circle(out, (lx, ly), 2, (255, 255, 255), -1, cv2.LINE_AA)
 
-        cv2.rectangle(out, (0, 0), (w, 26), (10, 13, 19), -1)
-        view_tag = "REAR 180-UPRIGHT" if flipped_180 else "FRONT"
-        hud_txt = f"VEKTOR VISION [{view_tag}] MODE:{self.target_mode.upper()} {fps:.1f}FPS {inf_ms:.1f}ms"
-        cv2.putText(out, hud_txt, (10, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 232, 245), 1, cv2.LINE_AA)
+        cv2.rectangle(out, (0, 0), (w, 24), (0, 0, 0), -1)
+        view_tag = "Rear" if flipped_180 else "Front"
+        hud_txt = f"Vektor  {view_tag}  {fps:.0f} fps"
+        cv2.putText(out, hud_txt, (10, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (255, 255, 255), 1, cv2.LINE_AA)
 
-        # Bottom translucent HUD strip showing live local Distil Labs SLM decision & 3D stereo telemetry
+        # Bottom monochrome strip for live local model decision
         if self.slm_banner or self.status_banner:
-            bar_h = 44 if self.status_banner else 24
+            bar_h = 40 if self.status_banner else 22
             overlay = out.copy()
-            cv2.rectangle(overlay, (0, h - bar_h), (w, h), (10, 13, 19), -1)
-            cv2.addWeighted(overlay, 0.78, out, 0.22, 0.0, out)
+            cv2.rectangle(overlay, (0, h - bar_h), (w, h), (0, 0, 0), -1)
+            cv2.addWeighted(overlay, 0.80, out, 0.20, 0.0, out)
             if self.slm_banner:
-                col_slm = (22, 115, 249) if "THROW" in self.slm_banner else (129, 185, 16)
-                y_slm = h - 25 if self.status_banner else h - 7
-                cv2.putText(out, self.slm_banner[:82], (10, y_slm), cv2.FONT_HERSHEY_SIMPLEX, 0.41, col_slm, 1, cv2.LINE_AA)
+                y_slm = h - 22 if self.status_banner else h - 7
+                cv2.putText(out, self.slm_banner[:82], (10, y_slm), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (255, 255, 255), 1, cv2.LINE_AA)
             if self.status_banner:
-                cv2.putText(out, self.status_banner[:84], (10, h - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (212, 182, 6), 1, cv2.LINE_AA)
+                cv2.putText(out, self.status_banner[:84], (10, h - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.37, (205, 205, 205), 1, cv2.LINE_AA)
         return out
 
     def _run_loop(self) -> None:
