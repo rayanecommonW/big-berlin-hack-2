@@ -33,7 +33,7 @@ const SECURITY_CHECKS = [
   },
   {
     title: 'Physical kill switch & face shield',
-    badge: 'Hard-coded',
+    badge: 'Deterministic',
     body: 'Even if an AI hallucinates, Python blocks any throw when a face is too close (size >= 0.38). Esc stops all 8 motors instantly.',
   },
 ];
@@ -51,8 +51,9 @@ export function ClickHouseDeck({ summary, onRefresh }: Props) {
         <div>
           <h1 className="hero-title">ClickHouse &amp; Security Bench</h1>
           <p className="hero-sub">
-            Two real engineering systems running underneath the fun robot demo: a local ClickHouse flight recorder
-            saving every motor tick and AI decision, plus Aikido-grade security locks so nobody gets smacked or hacked.
+            Two real engineering systems running underneath the live robotic controller: a local ClickHouse flight
+            recorder saving every motor tick and AI decision, plus Aikido-grade security locks so nobody gets smacked or
+            hacked.
           </p>
         </div>
         <button className="btn btn-soft btn-pill" onClick={onRefresh}>

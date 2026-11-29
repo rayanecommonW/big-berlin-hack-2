@@ -206,7 +206,7 @@ export function HistoryVault({ runs, recording, onRefresh, onSnapNow, onDelete }
                 </div>
 
                 {selected.status === 'recording' ? (
-                  <div className="history-video-placeholder">
+                  <div className="history-video-pending">
                     Recording wrist camera live... video and key screenshots will appear here the moment the arm finishes.
                   </div>
                 ) : selected.has_video && selected.video_url ? (

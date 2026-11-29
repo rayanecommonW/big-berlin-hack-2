@@ -14,12 +14,15 @@ interface Props {
 const GRIPPER_JOINT = 'rev_motor_08';
 const MAX_FACES = 4;
 const MIN_CONF = 0.5;
+const FACE_FADE_SEC = 1.0;
 
 interface FaceSlotVisual {
   group: THREE.Group;
   headMat: THREE.MeshStandardMaterial;
+  eyeMat: THREE.MeshBasicMaterial;
   wireMat: THREE.LineBasicMaterial;
   dropLine: THREE.Line;
+  dropMat: THREE.LineBasicMaterial;
   floorRing: THREE.Mesh;
   floorMat: THREE.MeshBasicMaterial;
   smoothPos: THREE.Vector3;
@@ -180,12 +183,11 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     paperRing.visible = false;
     world.add(paperRing);
 
-    // Pool of up to 4 simultaneous 3D face avatars (live + remembered last positions, >= 50% conf only)
+    // Pool of up to 4 live 3D face avatars (>= 50% conf; fade smoothly out within 1.0 s max when out of view)
     const faceSlots: FaceSlotVisual[] = [];
     const sphereGeo = new THREE.SphereGeometry(0.078, 24, 18);
     const wireGeo = new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.086, 1));
     const eyeGeo = new THREE.SphereGeometry(0.011, 10, 10);
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
 
     for (let i = 0; i < MAX_FACES; i++) {
       const group = new THREE.Group();
@@ -206,6 +208,7 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
       const wire = new THREE.LineSegments(wireGeo, wireMat);
       group.add(wire);
 
+      const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1.0 });
       const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
       leftEye.position.set(-0.025, 0.071, 0.014);
       const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
@@ -214,10 +217,8 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
 
       world.add(group);
 
-      const dropLine = new THREE.Line(
-        new THREE.BufferGeometry(),
-        new THREE.LineBasicMaterial({ color: 0x666666, transparent: true, opacity: 0.4 }),
-      );
+      const dropMat = new THREE.LineBasicMaterial({ color: 0x666666, transparent: true, opacity: 0.4 });
+      const dropLine = new THREE.Line(new THREE.BufferGeometry(), dropMat);
       dropLine.visible = false;
       world.add(dropLine);
 
@@ -234,8 +235,10 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
       faceSlots.push({
         group,
         headMat,
+        eyeMat,
         wireMat,
         dropLine,
+        dropMat,
         floorRing,
         floorMat,
         smoothPos: new THREE.Vector3(),
@@ -355,11 +358,16 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
         }
       }
 
-      // Collect all >= 50% confidence faces/targets (live + remembered last positions)
-      const validFaces: WorldFace[] = (snap?.world_faces ?? []).filter((f) => f.conf >= MIN_CONF);
+      // Collect live >= 50% confidence faces/targets; fade previous heads cleanly to 0 within 1.0 s max
+      const validFaces: WorldFace[] = (snap?.world_faces ?? []).filter((f) => {
+        if (f.conf < MIN_CONF) return false;
+        const age = f.timestamp ? Math.max(f.age_s, nowSec - f.timestamp) : f.age_s;
+        return f.live || age < FACE_FADE_SEC;
+      });
       if (validFaces.length === 0 && snap?.target_3d?.pos && (snap.target_3d.conf ?? 0.9) >= MIN_CONF) {
         const t3 = snap.target_3d;
-        if (!t3.timestamp || nowSec - t3.timestamp < 90) {
+        const age = t3.timestamp ? Math.max(0, nowSec - t3.timestamp) : 0;
+        if (age < FACE_FADE_SEC) {
           validFaces.push({
             id: 'primary',
             target_type: t3.target_type ?? 'face',
@@ -367,9 +375,9 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
             conf: t3.conf ?? 0.9,
             depth_m: t3.depth_m,
             method: t3.method,
-            live: !t3.timestamp || nowSec - t3.timestamp < 1.5,
+            live: age < 0.2,
             primary: true,
-            age_s: t3.timestamp ? Math.max(0, nowSec - t3.timestamp) : 0,
+            age_s: age,
             timestamp: t3.timestamp ?? nowSec,
             pov1_cam: t3.pov1_cam,
             pov2_cam: t3.pov2_cam,
@@ -383,7 +391,9 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
       for (let i = 0; i < MAX_FACES; i++) {
         const slot = faceSlots[i];
         const f = validFaces[i];
-        if (!f) {
+        const age = f ? (f.timestamp ? Math.max(f.age_s, nowSec - f.timestamp) : f.age_s) : FACE_FADE_SEC;
+        const fade = f ? (f.live ? 1.0 : Math.max(0, 1.0 - age / FACE_FADE_SEC)) : 0;
+        if (!f || fade <= 0.02) {
           slot.group.visible = false;
           slot.dropLine.visible = false;
           slot.floorRing.visible = false;
@@ -398,10 +408,12 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
           slot.smoothPos.lerp(target, 0.25);
         }
 
-        // Solid jet-black for primary live face; sleek translucent wireframe ghost for secondary or remembered faces
-        slot.headMat.opacity = f.live ? (f.primary ? 0.96 : 0.72) : 0.32;
-        slot.wireMat.opacity = f.live ? 0.25 : 0.65;
-        slot.floorMat.opacity = f.live ? 0.55 : 0.25;
+        // Solid jet-black while live; smooth linear fade to zero opacity over <= 1.0 s when target leaves view
+        slot.headMat.opacity = (f.primary ? 0.96 : 0.72) * fade;
+        slot.eyeMat.opacity = fade;
+        slot.wireMat.opacity = (f.live ? 0.25 : 0.55) * fade;
+        slot.dropMat.opacity = 0.4 * fade;
+        slot.floorMat.opacity = 0.55 * fade;
 
         slot.group.visible = true;
         slot.group.position.copy(slot.smoothPos);
@@ -531,7 +543,9 @@ export function ArmTwin3D({ snapshot, urdfUrl, planPath }: Props) {
     line.geometry.setFromPoints(planPath.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
   }, [planPath]);
 
-  const facesCount = (snapshot?.world_faces ?? []).filter((f) => f.conf >= MIN_CONF).length;
+  const facesCount = (snapshot?.world_faces ?? []).filter(
+    (f) => f.conf >= MIN_CONF && (f.live || f.age_s < FACE_FADE_SEC),
+  ).length;
   const hasPaper =
     Boolean(snapshot?.gripper.holding) ||
     Boolean(snapshot?.paper_3d?.pos && (snapshot.paper_3d.conf ?? 0.9) >= MIN_CONF);

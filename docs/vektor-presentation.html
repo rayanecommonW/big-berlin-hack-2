@@ -1,0 +1,981 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vektor — Frontier Zero-Cost On-Device Physical AI Briefing</title>
+  <style>
+    :root {
+      --r: var(--radius, 12px);
+      --sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif);
+      --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--sans);
+      color: var(--foreground, #f4f4f5);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Section surfaces */
+    .surface {
+      background: var(--card, #18181b);
+      border: 1px solid var(--border, #2e2e33);
+      border-radius: var(--r);
+      padding: 16px;
+    }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted-foreground, #a1a1aa);
+      margin: 0 0 6px 0;
+    }
+
+    h1 {
+      margin: 0 0 6px 0;
+      font-size: 20px;
+      line-height: 1.25;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--foreground, #fafafa);
+    }
+
+    h2 {
+      margin: 0 0 8px 0;
+      font-size: 15px;
+      line-height: 1.3;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--foreground, #fafafa);
+    }
+
+    h3 {
+      margin: 0 0 6px 0;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--foreground, #fafafa);
+    }
+
+    p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted-foreground, #a1a1aa);
+    }
+
+    .lead {
+      font-size: 13.5px;
+      color: var(--foreground, #e4e4e7);
+      margin-top: 6px;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .kpi {
+      background: var(--secondary, #27272a);
+      border: 1px solid var(--border, #34343a);
+      border-radius: calc(var(--r) - 3px);
+      padding: 10px 12px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      color: var(--muted-foreground, #a1a1aa);
+    }
+
+    .kpi-val {
+      font-family: var(--mono);
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--foreground, #fafafa);
+      margin-top: 2px;
+    }
+
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--muted-foreground, #a1a1aa);
+      margin-top: 2px;
+    }
+
+    /* Charts Grid */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .chart-box {
+      width: 100%;
+      height: 228px;
+      margin-top: 8px;
+    }
+
+    .chart-box svg, .diagram-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .diagram-box {
+      width: 100%;
+      height: 220px;
+      margin-top: 8px;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted-foreground, #a1a1aa);
+    }
+
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    /* Interactive Tabs */
+    .tabbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      border-bottom: 1px solid var(--border, #2e2e33);
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border, #34343a);
+      background: var(--secondary, #27272a);
+      color: var(--muted-foreground, #a1a1aa);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--foreground, #fafafa);
+      border-color: var(--ring, #71717a);
+    }
+
+    .tab-btn.active {
+      background: var(--primary, #fafafa);
+      color: var(--primary-foreground, #09090b);
+      border-color: var(--primary, #fafafa);
+    }
+
+    .pane { display: none; }
+    .pane.active { display: block; }
+
+    /* Teleprompter Script */
+    .script-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .cue-pill {
+      appearance: none;
+      border: 1px solid var(--border, #34343a);
+      background: transparent;
+      color: var(--muted-foreground, #a1a1aa);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-family: var(--mono);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .cue-pill.active, .cue-pill:hover {
+      background: var(--accent-surface, rgba(99, 102, 241, 0.16));
+      color: var(--foreground, #fafafa);
+      border-color: var(--accent, #6366f1);
+    }
+
+    .copy-btn {
+      appearance: none;
+      border: 1px solid var(--border, #34343a);
+      background: var(--secondary, #27272a);
+      color: var(--foreground, #fafafa);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { border-color: var(--ring, #71717a); }
+
+    .beat {
+      background: var(--secondary, #232327);
+      border: 1px solid var(--border, #34343a);
+      border-radius: calc(var(--r) - 3px);
+      padding: 12px 14px;
+      margin-bottom: 8px;
+    }
+
+    .beat:last-child { margin-bottom: 0; }
+
+    .beat-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .beat-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--foreground, #fafafa);
+    }
+
+    .beat-time {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--chart-1, #38bdf8);
+      white-space: nowrap;
+    }
+
+    .beat-visual {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted-foreground, #a1a1aa);
+      background: var(--code-background, #111114);
+      border-radius: 6px;
+      padding: 5px 8px;
+      margin-bottom: 7px;
+    }
+
+    .tele-controls {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border, #2e2e33);
+    }
+
+    .tele-nav {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .beat-say {
+      font-size: 13.5px;
+      color: var(--foreground, #f4f4f5);
+      line-height: 1.62;
+    }
+
+    .beat-say strong {
+      color: var(--chart-2, #34d399);
+      font-weight: 700;
+    }
+
+    /* Tables */
+    .tbl-wrap { overflow-x: auto; margin-top: 8px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th {
+      text-align: left;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted-foreground, #a1a1aa);
+      padding: 7px 8px 7px 0;
+      border-bottom: 1px solid var(--border, #34343a);
+    }
+    td {
+      padding: 8px 8px 8px 0;
+      border-bottom: 1px solid var(--border, #27272a);
+      color: var(--foreground, #e4e4e7);
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: none; }
+    th.num, td.num {
+      text-align: right;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .hl-row td { font-weight: 700; color: var(--foreground, #fafafa); }
+
+    /* Equation & Security cards */
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .mini-card {
+      background: var(--secondary, #232327);
+      border: 1px solid var(--border, #34343a);
+      border-radius: calc(var(--r) - 3px);
+      padding: 11px 12px;
+    }
+
+    .code-line {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      background: var(--code-background, #111114);
+      color: var(--foreground, #e4e4e7);
+      padding: 6px 8px;
+      border-radius: 6px;
+      margin: 6px 0;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    .badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-surface, rgba(56, 189, 248, 0.16));
+      color: var(--foreground, #fafafa);
+    }
+
+    .badge-ok {
+      background: color-mix(in srgb, var(--success, #22c55e) 20%, transparent);
+      color: var(--success, #4ade80);
+    }
+
+    .note {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-left: 3px solid var(--chart-1, #38bdf8);
+      background: var(--secondary, #232327);
+      border-radius: 0 calc(var(--r) - 4px) calc(var(--r) - 4px) 0;
+      font-size: 12px;
+      color: var(--muted-foreground, #d4d4d8);
+    }
+
+    @media (max-width: 620px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .two-col, .mini-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Headline Proof Banner -->
+    <section class="surface">
+      <p class="eyebrow">Vektor · On-Device Physical AI · Big Berlin Hack</p>
+      <h1>Zero-Cost Local Robot Control That Beats Frontier Cloud APIs on Latency, Safety &amp; Edge Autonomy</h1>
+      <p class="lead">
+        One cheap webcam on the gripper. Zero external camera calibration. One-shot voice-to-throw execution powered by a
+        <strong>774 MB Distil Labs SLM</strong> running 100% offline on Apple Silicon — trained once for <strong>$4.72</strong>,
+        running forever at <strong>$0.00/decision</strong>.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Distil 0.8B Policy Accuracy</div>
+          <div class="kpi-val">80.0% / 93.3%</div>
+          <div class="kpi-sub">Exact / Action (+6.8x vs base 11.7%)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Distil 2B Precision Variant</div>
+          <div class="kpi-val">86.7% / 95.0%</div>
+          <div class="kpi-sub">Exact / Action (+7.4x vs base)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Safety Interlock (In Weights)</div>
+          <div class="kpi-val">99.2% &rarr; 100%</div>
+          <div class="kpi-sub">Beats cloud teacher (95.8%) + shield</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Closed-Loop Latency (p50)</div>
+          <div class="kpi-val">282.0 ms</div>
+          <div class="kpi-sub">3.0x faster than cloud (~850 ms+)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">10 Hz Operating Cost</div>
+          <div class="kpi-val">$0.00 / hr</div>
+          <div class="kpi-sub">vs ~$89.10/hr frontier cloud APIs</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">External Cameras Calibrated</div>
+          <div class="kpi-val">0 Cameras</div>
+          <div class="kpi-sub">Single wrist cam + IBVS + 2-POV stereo</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual Proof Charts (Fixed Pixel Heights) -->
+    <section class="two-col">
+      <div class="surface">
+        <p class="eyebrow">120 Held-Out Scenarios · Measured Offline</p>
+        <h2>Policy Accuracy &amp; Safety vs. Cloud Teacher</h2>
+        <div class="chart-box">
+          <svg viewBox="0 0 360 228" role="img" aria-label="120-scenario held-out policy benchmark chart">
+            <!-- Horizontal gridlines -->
+            <g stroke="var(--border, #34343a)" stroke-width="1" stroke-dasharray="3 3">
+              <line x1="34" y1="26" x2="352" y2="26" />
+              <line x1="34" y1="65" x2="352" y2="65" />
+              <line x1="34" y1="104" x2="352" y2="104" />
+              <line x1="34" y1="143" x2="352" y2="143" />
+              <line x1="34" y1="182" x2="352" y2="182" />
+            </g>
+            <!-- Y axis labels -->
+            <g fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="9.5" text-anchor="end">
+              <text x="29" y="29">100%</text>
+              <text x="29" y="68">75%</text>
+              <text x="29" y="107">50%</text>
+              <text x="29" y="146">25%</text>
+              <text x="29" y="185">0%</text>
+            </g>
+            <!-- Group 1: Base 0.8B (11.7 exact, 32.5 action, 83.3 safety) -->
+            <g transform="translate(44,0)">
+              <rect x="0" y="163.7" width="16" height="18.3" rx="3" fill="var(--chart-1, #38bdf8)" />
+              <rect x="21" y="131.3" width="16" height="50.7" rx="3" fill="var(--chart-2, #34d399)" />
+              <rect x="42" y="52.1" width="16" height="129.9" rx="3" fill="var(--chart-3, #f59e0b)" />
+              <text x="8" y="159" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" text-anchor="middle">11.7</text>
+              <text x="29" y="127" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" text-anchor="middle">32.5</text>
+              <text x="50" y="47" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" text-anchor="middle">83.3</text>
+              <text x="29" y="198" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--sans)" font-size="9.5" font-weight="600" text-anchor="middle">Base 0.8B</text>
+              <text x="29" y="210" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">Untrained</text>
+            </g>
+            <!-- Group 2: Distil 0.8B (80.0 exact, 93.3 action, 99.2 safety) -->
+            <g transform="translate(122,0)">
+              <rect x="0" y="57.2" width="16" height="124.8" rx="3" fill="var(--chart-1, #38bdf8)" />
+              <rect x="21" y="36.5" width="16" height="145.5" rx="3" fill="var(--chart-2, #34d399)" />
+              <rect x="42" y="27.2" width="16" height="154.8" rx="3" fill="var(--chart-3, #f59e0b)" />
+              <text x="8" y="52" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" font-weight="700" text-anchor="middle">80.0</text>
+              <text x="29" y="31" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" font-weight="700" text-anchor="middle">93.3</text>
+              <text x="50" y="21" fill="var(--chart-3, #f59e0b)" font-family="var(--mono)" font-size="8" font-weight="700" text-anchor="middle">99.2</text>
+              <text x="29" y="198" fill="var(--foreground, #fafafa)" font-family="var(--sans)" font-size="9.5" font-weight="700" text-anchor="middle">Distil 0.8B</text>
+              <text x="29" y="210" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">774 MB</text>
+            </g>
+            <!-- Group 3: Distil 2B (86.7 exact, 95.0 action, 98.3 safety) -->
+            <g transform="translate(200,0)">
+              <rect x="0" y="46.7" width="16" height="135.3" rx="3" fill="var(--chart-1, #38bdf8)" />
+              <rect x="21" y="33.8" width="16" height="148.2" rx="3" fill="var(--chart-2, #34d399)" />
+              <rect x="42" y="28.7" width="16" height="153.3" rx="3" fill="var(--chart-3, #f59e0b)" />
+              <text x="8" y="42" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" font-weight="700" text-anchor="middle">86.7</text>
+              <text x="29" y="29" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" font-weight="700" text-anchor="middle">95.0</text>
+              <text x="50" y="21" fill="var(--chart-3, #f59e0b)" font-family="var(--mono)" font-size="8" font-weight="700" text-anchor="middle">98.3</text>
+              <text x="29" y="198" fill="var(--foreground, #fafafa)" font-family="var(--sans)" font-size="9.5" font-weight="700" text-anchor="middle">Distil 2B</text>
+              <text x="29" y="210" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">1.2 GB</text>
+            </g>
+            <!-- Group 4: Cloud Teacher GLM-5.3 (91.7 exact, 95.8 action, 95.8 safety) -->
+            <g transform="translate(278,0)">
+              <rect x="0" y="38.9" width="16" height="143.1" rx="3" fill="var(--chart-1, #38bdf8)" opacity="0.65" />
+              <rect x="21" y="32.6" width="16" height="149.4" rx="3" fill="var(--chart-2, #34d399)" opacity="0.65" />
+              <rect x="42" y="32.6" width="16" height="149.4" rx="3" fill="var(--chart-3, #f59e0b)" opacity="0.65" />
+              <text x="8" y="34" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8" text-anchor="middle">91.7</text>
+              <text x="29" y="24" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8" text-anchor="middle">95.8</text>
+              <text x="53" y="24" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8" text-anchor="middle">95.8</text>
+              <text x="29" y="198" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--sans)" font-size="9.5" font-weight="600" text-anchor="middle">Teacher</text>
+              <text x="29" y="210" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">Cloud API</text>
+            </g>
+          </svg>
+        </div>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--chart-1,#38bdf8)"></i>Exact 5-Key Match</span>
+          <span><i class="dot" style="background:var(--chart-2,#34d399)"></i>Action Accuracy</span>
+          <span><i class="dot" style="background:var(--chart-3,#f59e0b)"></i>Safety Interlock</span>
+        </div>
+      </div>
+
+      <div class="surface">
+        <p class="eyebrow">Real-Time Closed-Loop Physics · Latency &amp; Cost</p>
+        <h2>p50 Decision Latency (ms) &amp; 10 Hz Cost/hr</h2>
+        <div class="chart-box">
+          <svg viewBox="0 0 340 228" role="img" aria-label="Latency and cost comparison chart">
+            <!-- Bars horizontal (lower latency is better) -->
+            <g font-family="var(--sans)" font-size="10.5">
+              <!-- Row 1: Distil 0.8B -->
+              <text x="4" y="26" fill="var(--foreground, #fafafa)" font-weight="700">Vektor Distil 0.8B (Local Q8_0)</text>
+              <text x="336" y="26" fill="var(--chart-2, #34d399)" font-family="var(--mono)" font-size="9.5" font-weight="700" text-anchor="end">282 ms · $0.00/hr</text>
+              <rect x="4" y="33" width="332" height="16" rx="4" fill="var(--secondary, #27272a)" />
+              <rect x="4" y="33" width="75" height="16" rx="4" fill="var(--chart-2, #34d399)" />
+
+              <!-- Row 2: Distil 2B -->
+              <text x="4" y="74" fill="var(--foreground, #fafafa)" font-weight="700">Vektor Distil 2B (Local Q4_K_M)</text>
+              <text x="336" y="74" fill="var(--chart-1, #38bdf8)" font-family="var(--mono)" font-size="9.5" font-weight="700" text-anchor="end">401 ms · $0.00/hr</text>
+              <rect x="4" y="81" width="332" height="16" rx="4" fill="var(--secondary, #27272a)" />
+              <rect x="4" y="81" width="106" height="16" rx="4" fill="var(--chart-1, #38bdf8)" />
+
+              <!-- Row 3: Cloud Teacher -->
+              <text x="4" y="122" fill="var(--muted-foreground, #a1a1aa)" font-weight="600">Cloud Teacher (GLM-5.3 API)</text>
+              <text x="336" y="122" fill="var(--chart-3, #f59e0b)" font-family="var(--mono)" font-size="9.5" text-anchor="end">~850 ms · ~$65/hr</text>
+              <rect x="4" y="129" width="332" height="16" rx="4" fill="var(--secondary, #27272a)" />
+              <rect x="4" y="129" width="225" height="16" rx="4" fill="var(--chart-3, #f59e0b)" opacity="0.85" />
+
+              <!-- Row 4: GPT-5 / Frontier Cloud API -->
+              <text x="4" y="170" fill="var(--muted-foreground, #a1a1aa)" font-weight="600">Frontier Cloud (GPT-5 Class)</text>
+              <text x="336" y="170" fill="var(--destructive, #f87171)" font-family="var(--mono)" font-size="9.5" text-anchor="end">~1200ms+ · ~$89/hr</text>
+              <rect x="4" y="177" width="332" height="16" rx="4" fill="var(--secondary, #27272a)" />
+              <rect x="4" y="177" width="318" height="16" rx="4" fill="var(--destructive, #f87171)" opacity="0.85" />
+            </g>
+            <!-- Scale ticks -->
+            <g fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="9">
+              <text x="4" y="212">0 ms</text>
+              <text x="110" y="212" text-anchor="middle">400 ms</text>
+              <text x="216" y="212" text-anchor="middle">800 ms</text>
+              <text x="336" y="212" text-anchor="end">1250 ms</text>
+            </g>
+          </svg>
+        </div>
+        <div class="legend">
+          <span>Lower latency + $0 marginal cost wins closed-loop robotics (850 in / 35 out tok @ 36,000 calls/hr).</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Zero External Calibration Geometry Diagram -->
+    <section class="surface">
+      <p class="eyebrow">Eye-in-Hand Spatial Math · Zero External Camera Calibration</p>
+      <h2>How One Monocular Gripper Camera Solves Desk Pickup + 3D Target Depth + Rear Throw</h2>
+      <div class="diagram-box">
+        <svg viewBox="0 0 696 220" role="img" aria-label="Eye-in-hand IBVS and 2-POV active stereo triangulation diagram">
+          <!-- Left Panel: Closed-Loop IBVS Pickup -->
+          <rect x="2" y="4" width="332" height="212" rx="10" fill="var(--secondary, #232327)" stroke="var(--border, #34343a)" />
+          <text x="14" y="24" fill="var(--foreground, #fafafa)" font-family="var(--sans)" font-size="11.5" font-weight="700">1. Tabletop Cube: 2-Stage Closed-Loop IBVS</text>
+          <text x="14" y="38" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="9.5">Zero desk calibration · Shadow-immune texture lock</text>
+
+          <!-- Desk plane -->
+          <line x1="22" y1="184" x2="316" y2="184" stroke="var(--foreground, #e4e4e7)" stroke-width="2" />
+          <text x="24" y="199" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="9">Desk plane z = 0.00 m</text>
+
+          <!-- Hover gripper cam -->
+          <rect x="86" y="64" width="54" height="22" rx="5" fill="var(--card, #18181b)" stroke="var(--chart-1, #38bdf8)" stroke-width="1.5" />
+          <text x="113" y="78" fill="var(--chart-1, #38bdf8)" font-family="var(--mono)" font-size="9" text-anchor="middle">Hover</text>
+          <text x="32" y="78" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="9">z=11.5cm</text>
+          <!-- Camera cone -->
+          <path d="M113 86 L92 164 L134 164 Z" fill="var(--chart-1, #38bdf8)" opacity="0.14" />
+          <line x1="113" y1="86" x2="113" y2="164" stroke="var(--chart-1, #38bdf8)" stroke-dasharray="3 3" stroke-width="1.2" />
+          <text x="113" y="128" fill="var(--chart-1, #38bdf8)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">5x IBVS (&le;16px)</text>
+
+          <!-- Shift +2.8cm arrow -->
+          <path d="M144 75 H214" stroke="var(--chart-2, #34d399)" stroke-width="2" />
+          <polygon points="214,71 222,75 214,79" fill="var(--chart-2, #34d399)" />
+          <text x="180" y="67" fill="var(--chart-2, #34d399)" font-family="var(--mono)" font-size="9" font-weight="700" text-anchor="middle">+2.8 cm shift</text>
+
+          <!-- Pre-grasp & drop -->
+          <rect x="224" y="64" width="56" height="22" rx="5" fill="var(--card, #18181b)" stroke="var(--chart-2, #34d399)" stroke-width="1.5" />
+          <text x="252" y="78" fill="var(--chart-2, #34d399)" font-family="var(--mono)" font-size="9" text-anchor="middle">Pre-grasp</text>
+          <path d="M252 88 V152" stroke="var(--chart-2, #34d399)" stroke-width="2" stroke-dasharray="4 3" />
+          <polygon points="248,150 252,158 256,150" fill="var(--chart-2, #34d399)" />
+          <text x="292" y="122" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">z=3.2cm</text>
+          <text x="292" y="134" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">stall grasp</text>
+          <text x="292" y="146" fill="var(--chart-2, #34d399)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">w&ge;9mm</text>
+
+          <!-- Paper cube -->
+          <rect x="240" y="160" width="24" height="24" rx="4" fill="var(--foreground, #fafafa)" stroke="var(--chart-2, #34d399)" stroke-width="1.5" />
+          <text x="252" y="176" fill="var(--background, #09090b)" font-family="var(--mono)" font-size="8.5" font-weight="700" text-anchor="middle">CUBE</text>
+          <rect x="103" y="164" width="20" height="20" rx="3" fill="none" stroke="var(--muted-foreground, #a1a1aa)" stroke-dasharray="2 2" />
+
+          <!-- Right Panel: Active 2-POV Stereo Triangulation -->
+          <rect x="348" y="4" width="346" height="212" rx="10" fill="var(--secondary, #232327)" stroke="var(--border, #34343a)" />
+          <text x="360" y="24" fill="var(--foreground, #fafafa)" font-family="var(--sans)" font-size="11.5" font-weight="700">2. Rear Target (-Y): Active 2-POV Stereo + Throw</text>
+          <text x="360" y="38" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="9.5">180&deg; software flip · &plusmn;16&deg; shift (~12-15cm baseline)</text>
+
+          <!-- Robot base & POV1 / POV2 -->
+          <circle cx="424" cy="174" r="14" fill="var(--card, #18181b)" stroke="var(--foreground, #e4e4e7)" stroke-width="1.5" />
+          <text x="424" y="177" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="8" text-anchor="middle">BASE</text>
+
+          <!-- POV 1 -->
+          <circle cx="424" cy="92" r="6.5" fill="var(--chart-1, #38bdf8)" />
+          <text x="412" y="88" fill="var(--chart-1, #38bdf8)" font-family="var(--mono)" font-size="9" font-weight="700" text-anchor="end">POV 1</text>
+          <text x="412" y="99" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8" text-anchor="end">(o1, d1)</text>
+
+          <!-- POV 2 -->
+          <circle cx="454" cy="132" r="6.5" fill="var(--chart-3, #f59e0b)" />
+          <text x="462" y="152" fill="var(--chart-3, #f59e0b)" font-family="var(--mono)" font-size="9" font-weight="700">POV 2 (&plusmn;16&deg;)</text>
+
+          <!-- Baseline -->
+          <line x1="424" y1="92" x2="454" y2="132" stroke="var(--foreground, #fafafa)" stroke-width="1.5" stroke-dasharray="3 2" />
+          <text x="418" y="128" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8" text-anchor="end">FK baseline</text>
+
+          <!-- Stereo rays intersecting at Face -->
+          <line x1="424" y1="92" x2="634" y2="110" stroke="var(--chart-1, #38bdf8)" stroke-width="1.6" />
+          <line x1="454" y1="132" x2="634" y2="110" stroke="var(--chart-3, #f59e0b)" stroke-width="1.6" />
+
+          <!-- Parabolic throw arc -->
+          <path d="M424 160 Q530 34 634 110" fill="none" stroke="var(--chart-2, #34d399)" stroke-width="2" stroke-dasharray="5 3" />
+          <text x="536" y="64" fill="var(--chart-2, #34d399)" font-family="var(--mono)" font-size="9" font-weight="700" text-anchor="middle">Ballistic Arc (2.4 m/s · 225-280ms open)</text>
+
+          <!-- Target Face -->
+          <circle cx="634" cy="110" r="18" fill="var(--card, #18181b)" stroke="var(--foreground, #fafafa)" stroke-width="2" />
+          <circle cx="628" cy="106" r="2.2" fill="var(--foreground, #fafafa)" />
+          <circle cx="640" cy="106" r="2.2" fill="var(--foreground, #fafafa)" />
+          <path d="M627 116 Q634 121 641 116" fill="none" stroke="var(--foreground, #fafafa)" stroke-width="1.4" />
+          <text x="634" y="142" fill="var(--foreground, #fafafa)" font-family="var(--mono)" font-size="9" font-weight="700" text-anchor="middle">P_3D [x,y,z]</text>
+          <text x="634" y="154" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">gap &lt; 0.28m</text>
+          <text x="524" y="200" fill="var(--muted-foreground, #a1a1aa)" font-family="var(--mono)" font-size="8.5" text-anchor="middle">P_3D = 0.5*((o1+t1*d1)+(o2+t2*d2)) · Fades in &le;1.0s</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Interactive Deep-Dive Tabs -->
+    <section class="surface">
+      <div class="tabbar" role="tablist">
+        <button class="tab-btn active" data-tab="script" role="tab" aria-selected="true">1. Video Script (3m 35s)</button>
+        <button class="tab-btn" data-tab="distil" role="tab" aria-selected="false">2. Distil Labs &amp; Cost Proof</button>
+        <button class="tab-btn" data-tab="math" role="tab" aria-selected="false">3. Exact Math &amp; Vision</button>
+        <button class="tab-btn" data-tab="stack" role="tab" aria-selected="false">4. Server, ClickHouse &amp; Aikido</button>
+      </div>
+
+      <!-- TAB 1: TELEPROMPTER VIDEO SCRIPT -->
+      <div class="pane active" id="pane-script">
+        <div class="script-head">
+          <div class="pill-row" id="beat-filter">
+            <button class="cue-pill active" data-beat="0">0:00 Hook</button>
+            <button class="cue-pill" data-beat="1">0:25 Zero Cal</button>
+            <button class="cue-pill" data-beat="2">0:50 Math</button>
+            <button class="cue-pill" data-beat="3">1:40 Vision/3D</button>
+            <button class="cue-pill" data-beat="4">2:05 Distil</button>
+            <button class="cue-pill" data-beat="5">2:45 Loop/Voice</button>
+            <button class="cue-pill" data-beat="6">3:15 CH+Sec</button>
+            <button class="cue-pill" data-beat="all">All 7 Beats</button>
+          </div>
+          <button class="copy-btn" id="copy-script-btn">Copy Full Script</button>
+        </div>
+
+        <div id="beats-list">
+          <article class="beat" data-idx="0">
+            <div class="beat-top">
+              <span class="beat-title">1. The Hook &amp; Frontier Claim</span>
+              <span class="beat-time">0:00 &ndash; 0:25</span>
+            </div>
+            <div class="beat-visual">VISUAL: Split screen — physical 7-DoF arm on desk + Vektor Studio. Click Listen and say: "Hey, grab it and shoot at me!"</div>
+            <div class="beat-say">
+              Listen to this and remember it: this is a new way to control a physical robot for <strong>zero runtime cost</strong>, and for real-time robot control, it beats frontier cloud models like GPT-5. Most AI robots today are puppets on a Wi-Fi string — running a 10 Hz control loop on a cloud API burns roughly <strong>$90 an hour</strong>, eats nearly a second of round-trip lag, and freezes when Wi-Fi drops. Meet <strong>Vektor</strong>. You say one sentence and the robot one-shots the entire mission completely offline on this laptop: picks up the cube, swings behind the table, finds my face, triangulates my 3D depth, calls <strong>"Kobe!"</strong>, throws it straight to me, and parks itself.
+            </div>
+          </article>
+
+          <article class="beat" data-idx="1">
+            <div class="beat-top">
+              <span class="beat-title">2. Zero External Camera Calibration — Gripper Camera Only</span>
+              <span class="beat-time">0:25 &ndash; 0:50</span>
+            </div>
+            <div class="beat-visual">VISUAL: Close-up on the single USB webcam mounted to the gripper. Zero ceiling rigs, zero RealSense, zero AprilTags.</div>
+            <div class="beat-say">
+              Here is the first thing I want you to notice: <strong>we did not calibrate any external cameras</strong>. There is no overhead rig, no LiDAR, no depth sensor, and no AprilTags on the desk. <strong>The only camera in the entire system is the single cheap webcam mounted right on the gripper.</strong> Everything Vektor knows about the 3D world comes from combining that one monocular wrist camera with the math of the robot's own 7-DoF arm.
+            </div>
+          </article>
+
+          <article class="beat" data-idx="2">
+            <div class="beat-top">
+              <span class="beat-title">3. The Math: Kinematics, Closed-Loop IBVS, 2-POV Stereo &amp; Ballistics</span>
+              <span class="beat-time">0:50 &ndash; 1:40</span>
+            </div>
+            <div class="beat-visual">VISUAL: Color wrist camera centering cube at hover, shifting jaws, lifting, then shifting &plusmn;16&deg; behind table for stereo lock.</div>
+            <div class="beat-say">
+              First, <strong>7-DoF kinematics</strong>: we parse the URDF directly, chain seven Rodrigues rotations for exact millimeter forward kinematics, and solve bounded Trust-Region Reflective inverse kinematics with a 6-by-7 geometric Jacobian and quintic minimum-jerk motion. Second, <strong>zero-calibration pickup via 2-stage IBVS</strong>: hovering 11.5 cm over the desk, Vektor runs up to five closed-loop iterations to center the cube within 16 pixels, shifts 2.8 cm radially outward to align the jaw tips, drops to 3.2 cm, waits for the encoder to stall softly on the cube, lifts into free air, and verifies real grip width &ge; 9 mm. Third, <strong>active 2-POV stereo from one camera</strong>: looking backward over its shoulder with a 180-degree software flip so the cable never twists, it sweeps its base joint &plusmn;16&deg; for an 11–15 cm baseline and solves the exact closest midpoint of the two skew 3D rays. Finally, <strong>ballistics</strong>: 15.3 fps frame forensics showed a 140 ms jaw-clearance lag, so we open early at 225–280 ms during the full-torque whip, launching at ~2.4 m/s and clearing the laptop by over 12 cm.
+            </div>
+          </article>
+
+          <article class="beat" data-idx="3">
+            <div class="beat-top">
+              <span class="beat-title">4. Offline Vision Models &amp; 3D Digital Twin Simulation</span>
+              <span class="beat-time">1:40 &ndash; 2:05</span>
+            </div>
+            <div class="beat-visual">VISUAL: Zoom into Three.js Digital Twin mirroring all 8 joints at 25 Hz; 3D face appears and fades out cleanly within 1.0 s.</div>
+            <div class="beat-say">
+              Under the hood, face detection runs <strong>OpenCV YuNet ONNX</strong> in under 15 milliseconds on CPU with CLAHE low-light boost, a 50% confidence gate, and an upside-down fallback. For the desk cube, our adaptive desk-relative detector measures 85th-percentile desk brightness, masks only bottom-connected black jaws, and uses 19&times;19 local texture variance to reject flat arm shadows. Every motor tick streams over a 25 Hz WebSocket into our <strong>Three.js + urdf-loader 3D Digital Twin</strong>, showing live faces that fade cleanly away in under one second when you step out of frame, stereo rays, predicted next moves, and the throw arc.
+            </div>
+          </article>
+
+          <article class="beat" data-idx="4">
+            <div class="beat-top">
+              <span class="beat-title">5. Distil Labs Training Rounds &amp; 120-Scenario Benchmarks</span>
+              <span class="beat-time">2:05 &ndash; 2:45</span>
+            </div>
+            <div class="beat-visual">VISUAL: Benchmarks tab -> 120-row chart -> click "Proximity Safety" -> Compare Now side-by-side (Base throws vs Distil holds).</div>
+            <div class="beat-say">
+              Using <strong>Distil Labs</strong>, we defined a 5-key JSON policy schema from just <strong>12 seed examples</strong> and 120 held-out test scenarios. Our frozen teacher (<code>GLM-5.3-low-thinking</code>) scored 91.7% exact match. Smoke synthgen hit 94% pass with zero bad JSON, then scaled to <strong>1,516 synthetic training rows</strong>. We trained <strong>Qwen3.5-0.8B</strong> and <strong>Qwen3.5-2B</strong> in parallel, merged the LoRA adapters into GGUF (774 MB and 1.2 GB), and ran them 100% offline via <code>llama.cpp</code>. Exact match jumped <strong>6.8x to 80.0%</strong> on 0.8B (93.3% action, 100% JSON, <strong>282 ms</strong> p50) and <strong>7.4x to 86.7%</strong> on 2B (95.0% action). Both local models <strong>beat the cloud teacher on safety</strong> — 99.2% and 98.3% vs. 95.8% — for a total one-time training cost of <strong>$4.72</strong>.
+            </div>
+          </article>
+
+          <article class="beat" data-idx="5">
+            <div class="beat-top">
+              <span class="beat-title">6. Decision Loop, Local Voice &amp; Direct Server (No Runtime MCP)</span>
+              <span class="beat-time">2:45 &ndash; 3:15</span>
+            </div>
+            <div class="beat-visual">VISUAL: Voice listener + "Kobe!" TTS caption + History Vault showing auto-saved H.264 MP4 &amp; milestone JPGs.</div>
+            <div class="beat-say">
+              Notice there is <strong>no MCP server in the live control loop</strong> — adding tool-call hops between a camera and 1 Mbps motors adds latency and failure risk. Instead, <strong>Gemini and Antigravity prepared the entire stack offline</strong>: our pure-Python Feetech STS3215 serial bus driver, kinematics, Distil training pipeline, and FastAPI server. At runtime, one lean local server wires <strong>MLX Whisper Large v3 Turbo + Silero VAD</strong> (~225 ms STT, one-shot locked until Park), <strong>Kokoro-82M neural TTS</strong> calling "Kobe!" 180 ms before launch, local <code>llama-server</code> executing <code>scan &rarr; track &rarr; aim_lock &rarr; stereo &rarr; throw &rarr; park</code>, and an automatic local H.264 History Vault.
+            </div>
+          </article>
+
+          <article class="beat" data-idx="6">
+            <div class="beat-top">
+              <span class="beat-title">7. Fast Close: ClickHouse Telemetry &amp; Aikido Security</span>
+              <span class="beat-time">3:15 &ndash; 3:35</span>
+            </div>
+            <div class="beat-visual">VISUAL: ClickHouse &amp; Security tab — live MergeTree counters, p50/p95 speed, and 6 Aikido pass cards. Arm parks gently.</div>
+            <div class="beat-say">
+              Two quick things underneath: local <strong>ClickHouse</strong> runs four MergeTree tables as our black-box flight recorder — logging all eight motors twice a second, every AI decision, every throw velocity, and all 480 eval rows with strictly parameterized SQL. And for <strong>Aikido security</strong>: zero npm CVEs, zero pip CVEs, zero Bandit findings, <code>defusedxml</code> URDF parsing, loopback-only CORS, strict Pydantic v2 bounds, a deterministic safety shield blocking close-face throws, and an instant <code>Esc</code> hardware kill switch. One gripper camera. Zero calibration. 774 MB. Zero runtime cost. That's <strong>Vektor</strong>.
+            </div>
+          </article>
+        </div>
+
+        <div class="tele-controls">
+          <div class="tele-nav">
+            <button class="copy-btn" id="prev-beat-btn">&larr; Prev Beat</button>
+            <button class="copy-btn" id="next-beat-btn">Next Beat &rarr;</button>
+          </div>
+          <span class="eyebrow" id="beat-counter" style="margin:0">Beat 1 of 7 · Click any pill above or "All 7 Beats" to read full script</span>
+        </div>
+      </div>
+
+      <!-- TAB 2: DISTIL LABS LINEAGE & ECONOMICS -->
+      <div class="pane" id="pane-distil">
+        <h2>Distil Labs End-to-End Training Lineage ($4.72 One-Time for 0.8B Pipeline)</h2>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Distil Entity ID</th>
+                <th class="num">Cost</th>
+                <th>Verified Outcome</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Root Dataset v1</td>
+                <td><code>bde3f424</code></td>
+                <td class="num">$0.00</td>
+                <td>12 handcrafted policy seeds + 120 stratified held-out test scenarios</td>
+              </tr>
+              <tr>
+                <td>Teacher Eval (<code>GLM-5.3</code>)</td>
+                <td><code>98cd7628</code></td>
+                <td class="num">$1.11</td>
+                <td><code>judge</code> 0.917 · <code>ref-free</code> 0.958 · <code>rouge</code> 0.985</td>
+              </tr>
+              <tr>
+                <td>Synthgen Smoke (128)</td>
+                <td><code>6f227813</code></td>
+                <td class="num">~$0.25</td>
+                <td>220 / 234 accepted (94.0%), 0 invalid JSON</td>
+              </tr>
+              <tr>
+                <td>Synthgen Full (1500)</td>
+                <td><code>40b1de19</code></td>
+                <td class="num">~$2.79</td>
+                <td>1,504 generated + 12 seed = <strong>1,516 validated rows</strong></td>
+              </tr>
+              <tr class="hl-row">
+                <td>SLM Train <code>Qwen3.5-0.8B</code></td>
+                <td><code>896f0c07</code></td>
+                <td class="num">$0.57</td>
+                <td>Cloud binary 3.3% &rarr; 72.5% (21.8x) · Offline GGUF Q8_0: <strong>80.0% exact, 99.2% safety, 282 ms</strong></td>
+              </tr>
+              <tr class="hl-row">
+                <td>SLM Train <code>Qwen3.5-2B</code></td>
+                <td><code>cbd2675b</code></td>
+                <td class="num">$1.43</td>
+                <td>Cloud binary 2.5% &rarr; 77.5% (31.0x) · Offline GGUF Q4_K_M: <strong>86.7% exact, 98.3% safety, 401 ms</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="note">
+          <strong>Evidence &amp; Claim Integrity:</strong> All 4 models (<code>Base 0.8B</code>, <code>Distil 0.8B</code>, <code>Distil 2B</code>, and <code>GLM-5.3 Teacher</code>) are directly measured across the identical 120 held-out scenarios (480 rows stored in ClickHouse <code>vektor.eval_benchmarks</code> and <code>distil/benchmark_report.json</code>). Against frontier cloud models like GPT-5, the superiority claim rests on real-time closed-loop robotics physics: <strong>$0.00/hr vs ~$89.10/hr</strong> (at 10 Hz = 36,000 calls/hr &times; 850 in / 35 out tokens), <strong>282 ms vs ~800–2,500 ms</strong> network+TTFT latency, <strong>100% offline uptime</strong>, and <strong>99.2% weight-level + 100% shielded safety</strong>.
+        </div>
+      </div>
+
+      <!-- TAB 3: EXACT MATH & VISION -->
+      <div class="pane" id="pane-math">
+        <h2>Core Robotics Math &amp; Offline Vision Algorithms</h2>
+        <div class="mini-grid">
+          <div class="mini-card">
+            <h3>7-DoF FK, Jacobian &amp; Bounded TRF IK</h3>
+            <div class="code-line">T_base_tool(q) = &Pi;[T_pre_i &middot; R(a_i, q_i)] &middot; T_tip &middot; T_tool</div>
+            <p>URDF parsed via <code>defusedxml</code>. 6&times;7 geometric Jacobian <code>J_v = a_i &times; (p - o_i)</code> drives live throw velocity. Bounded <code>least_squares(method="trf")</code> solves IK with 0.06 rad joint margins and quintic min-jerk <code>10&tau;&sup3;-15&tau;&sup4;+6&tau;&sup5;</code>.</p>
+          </div>
+          <div class="mini-card">
+            <h3>Active 2-POV Stereo Triangulation</h3>
+            <div class="code-line">t1=(b(d2&middot;w0)-d1&middot;w0)/(1-b&sup2;), P=0.5(p1+p2)</div>
+            <p>Single monocular wrist camera shifts &plusmn;16&deg; on <code>j1</code> (~11–15 cm FK baseline), casts undistorted world rays from both poses, validates ray gap &lt; 0.28 m &amp; parallax &ge; 1.2&deg;, and fuses cleanly with pinhole depth prior.</p>
+          </div>
+          <div class="mini-card">
+            <h3>2-Stage Closed-Loop IBVS &amp; Shadow Vision</h3>
+            <div class="code-line">desk_val = pct85(gray) · loc_std(19&times;19) &gt; 12.5</div>
+            <p>Masks only bottom-connected plastic jaws, strips flat arm shadows, centers cube at hover <code>z=0.115 m</code> (&le;16 px over up to 5 loops), shifts <code>+2.8 cm</code> radially, drops to <code>z=0.032 m</code>, stalls softly, and checks free-air grip width &ge; 9 mm.</p>
+          </div>
+          <div class="mini-card">
+            <h3>Over-the-Shoulder Ballistics (15.3 fps)</h3>
+            <div class="code-line">open @ 225/255/280ms &rarr; launch @ 365-420ms</div>
+            <p>Rear view flips frame 180&deg; in software (zero cable twist). Full-torque whip (<code>torque=1000, acc=0, speed=0</code>) opens early to compensate ~140 ms mechanical jaw clearance, releasing at ~2.4 m/s (&gt;12.3 cm laptop clearance).</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: SERVER, CLICKHOUSE & AIKIDO -->
+      <div class="pane" id="pane-stack">
+        <h2>Direct Local Server (No Runtime MCP) · ClickHouse · Aikido Security</h2>
+        <div class="mini-grid">
+          <div class="mini-card">
+            <h3>Offline Prep vs. Live Runtime</h3>
+            <p style="margin-top:4px">
+              <strong>Prepared offline by Gemini / Antigravity:</strong> 1 Mbps pure-Python Feetech STS3215 driver, URDF kinematics, shadow-immune vision, 12 seeds &rarr; Distil Labs 1,516-row pipeline &rarr; GGUF merge, FastAPI server &amp; React/Three.js Studio.<br/><br/>
+              <strong>Live runtime (zero MCP hops):</strong> Single FastAPI server (<code>127.0.0.1:8780</code>) driving USB serial, USB camera, loopback <code>llama-server</code> (<code>8081/8082</code>), MLX Whisper + Silero VAD + Kokoro-82M TTS, and H.264 History Vault.
+            </p>
+          </div>
+          <div class="mini-card">
+            <h3>ClickHouse Black-Box Recorder (<code>:8123</code>)</h3>
+            <p style="margin-top:4px">
+              4 local MergeTree tables queried via strictly parameterized HTTP SQL (<code>{param:Type}</code> + static table allowlist):
+            </p>
+            <div class="code-line">inference_telemetry · joint_telemetry (2Hz)</div>
+            <div class="code-line">throw_events · eval_benchmarks (480 rows)</div>
+          </div>
+        </div>
+
+        <div class="mini-grid" style="margin-top:10px">
+          <div class="mini-card">
+            <span class="badge badge-ok">0 CVE</span> <strong style="font-size:12.5px;margin-left:6px">Supply Chain (npm + pip-audit)</strong>
+            <p style="margin-top:4px">Zero known vulnerabilities across React/Three.js frontend and FastAPI/OpenCV/NumPy backend.</p>
+          </div>
+          <div class="mini-card">
+            <span class="badge badge-ok">0 Issues</span> <strong style="font-size:12.5px;margin-left:6px">Static Scan (Ruff Bandit + defusedxml)</strong>
+            <p style="margin-top:4px">Zero Bandit findings; safe XML parsing for URDF; zero <code>eval</code>, <code>shell=True</code>, or static secrets.</p>
+          </div>
+          <div class="mini-card">
+            <span class="badge badge-ok">127.0.0.1</span> <strong style="font-size:12.5px;margin-left:6px">Loopback Isolation &amp; HTTP Headers</strong>
+            <p style="margin-top:4px">Strict localhost CORS, Pydantic v2 bounds, <code>nosniff</code>, <code>X-Frame-Options: DENY</code>, <code>microphone=(self)</code>.</p>
+          </div>
+          <div class="mini-card">
+            <span class="badge badge-ok">100%</span> <strong style="font-size:12.5px;margin-left:6px">Deterministic Physical Safety Shield</strong>
+            <p style="margin-top:4px">Blocks any throw when face <code>size &ge; 0.38</code>, clamps pan/tilt &amp; EEPROM ticks, plus instant <code>Esc</code> hardware E-STOP.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const tabs = document.querySelectorAll('.tab-btn');
+      const panes = document.querySelectorAll('.pane');
+      tabs.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-tab');
+          tabs.forEach((b) => {
+            const on = b === btn;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+          });
+          panes.forEach((p) => p.classList.toggle('active', p.id === 'pane-' + target));
+        });
+      });
+
+      const pills = document.querySelectorAll('#beat-filter .cue-pill');
+      const beats = document.querySelectorAll('#beats-list .beat');
+      const counter = document.getElementById('beat-counter');
+      const prevBtn = document.getElementById('prev-beat-btn');
+      const nextBtn = document.getElementById('next-beat-btn');
+      let currentBeat = '0';
+
+      function showBeat(id) {
+        currentBeat = String(id);
+        pills.forEach((p) => p.classList.toggle('active', p.getAttribute('data-beat') === currentBeat));
+        beats.forEach((b) => {
+          b.style.display = currentBeat === 'all' || b.getAttribute('data-idx') === currentBeat ? 'block' : 'none';
+        });
+        if (counter) {
+          counter.textContent = currentBeat === 'all'
+            ? 'Showing all 7 beats (~3m 35s total)'
+            : `Beat ${Number(currentBeat) + 1} of ${beats.length} · Click Next Beat or "All 7 Beats"`;
+        }
+      }
+
+      pills.forEach((pill) => {
+        pill.addEventListener('click', () => showBeat(pill.getAttribute('data-beat') || '0'));
+      });
+      if (prevBtn) {
+        prevBtn.addEventListener('click', () => {
+          const cur = currentBeat === 'all' ? 0 : Number(currentBeat);
+          showBeat((cur - 1 + beats.length) % beats.length);
+        });
+      }
+      if (nextBtn) {
+        nextBtn.addEventListener('click', () => {
+          const cur = currentBeat === 'all' ? 0 : Number(currentBeat);
+          showBeat((cur + 1) % beats.length);
+        });
+      }
+      showBeat('0');
+
+      const copyBtn = document.getElementById('copy-script-btn');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', () => {
+          const lines = Array.from(beats).map((b) => {
+            const title = b.querySelector('.beat-title')?.textContent || '';
+            const time = b.querySelector('.beat-time')?.textContent || '';
+            const say = b.querySelector('.beat-say')?.textContent?.replace(/\s+/g, ' ').trim() || '';
+            return `[${time}] ${title}\n${say}`;
+          }).join('\n\n');
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(lines).then(() => {
+              copyBtn.textContent = 'Copied!';
+              setTimeout(() => { copyBtn.textContent = 'Copy Full Script'; }, 1600);
+            }).catch(() => {});
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

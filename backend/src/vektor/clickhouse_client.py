@@ -136,7 +136,7 @@ class ClickHouseTelemetry:
         latency_series = await self.query_json(
             """
             SELECT
-                toStartOfFiveSecond(ts) AS bucket,
+                toStartOfInterval(ts, INTERVAL 5 SECOND) AS bucket,
                 round(avg(latency_ms), 1) AS avg_ms,
                 count() AS calls
             FROM vektor.inference_telemetry

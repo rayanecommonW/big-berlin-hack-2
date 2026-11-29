@@ -218,15 +218,15 @@ class VektorRuntime:
         await self.ch.close()
 
     def _update_world_memory(self, pkt: Any) -> list[dict[str, Any]]:
-        """Track up to 4 faces/bins (>= 50% confidence) and remember their last known 3D positions for 90 s."""
+        """Track up to 4 live faces/bins (>= 50% confidence) and fade previous heads out within 1.0 s max."""
         now = time.time()
-        # Expire stale targets older than 90s and mark existing ones non-live until matched on this frame
-        self.world_faces = [f for f in self.world_faces if now - f["timestamp"] < 90.0]
+        # Expire targets not seen for >= 1.0 s so previous heads never linger in the 3D scene
+        self.world_faces = [f for f in self.world_faces if now - f["timestamp"] < 1.0]
         for f in self.world_faces:
             f["live"] = False
             f["primary"] = False
 
-        # Match live >=50% confidence face/bin detections into persistent 3D slots
+        # Match live >=50% confidence face/bin detections into short-lived 3D slots
         primary_pos = pkt.world_pos_3d if (pkt.visible and pkt.conf >= 0.50) else None
         for det in pkt.all_detections:
             if det.get("type") not in ("face", "bin"):
@@ -235,7 +235,7 @@ class VektorRuntime:
             pos = det.get("world_pos_3d")
             if conf < 0.50 or not pos or len(pos) != 3:
                 continue
-            # Match to nearest remembered slot of same type within 0.48 m
+            # Match to nearest active slot of same type within 0.48 m
             best_slot = None
             best_dist = 0.48
             for f in self.world_faces:
@@ -279,9 +279,9 @@ class VektorRuntime:
             if primary_pos is not None and pos == primary_pos:
                 best_slot["primary"] = True
 
-        # Fuse fresh 2-POV stereo triangulation onto the nearest face slot (or create one)
+        # Fuse fresh 2-POV stereo triangulation onto the nearest active face slot (< 1.0 s)
         stereo = self.arm.last_stereo
-        if stereo and stereo.get("pos") and now - stereo.get("timestamp", 0.0) < 15.0:
+        if stereo and stereo.get("pos") and now - stereo.get("timestamp", 0.0) < 1.0:
             spos = stereo["pos"]
             s_slot = None
             best_d = 0.65
@@ -299,7 +299,7 @@ class VektorRuntime:
                 s_slot["primary"] = True
                 s_slot["timestamp"] = max(s_slot["timestamp"], stereo["timestamp"])
 
-        # Remember last >=50% confidence paper position on the desk
+        # Track live >=50% confidence paper position on the desk
         if pkt.paper_world_pos_3d and pkt.paper_conf >= 0.50 and not self.arm.is_holding_paper:
             self.last_paper_seen = {
                 "pos": pkt.paper_world_pos_3d,
@@ -317,7 +317,7 @@ class VektorRuntime:
             newest = max(self.world_faces, key=lambda f: (f["live"], f["timestamp"]))
             newest["primary"] = True
         return [
-            {**f, "age_s": round(max(0.0, now - f["timestamp"]), 1)}
+            {**f, "age_s": round(max(0.0, now - f["timestamp"]), 2)}
             for f in self.world_faces
         ]
 
@@ -344,22 +344,21 @@ class VektorRuntime:
                     "detections": pkt.all_detections,
                 }
                 snap["world_faces"] = world_faces
-                # Continuously project live >=50% face into 3D twin unless fresh 2-POV stereo lock (<8s) is active
+                # Continuously project live >=50% face into 3D twin; expire stale stereo target after 1.0 s
+                now_ts = time.time()
                 stereo = self.arm.last_stereo
-                if (
-                    pkt.visible
-                    and pkt.conf >= 0.50
-                    and pkt.world_pos_3d
-                    and (stereo is None or time.time() - stereo.get("timestamp", 0) > 8.0)
-                ):
+                stereo_fresh = stereo is not None and (now_ts - stereo.get("timestamp", 0.0) < 1.0)
+                if pkt.visible and pkt.conf >= 0.50 and pkt.world_pos_3d and not stereo_fresh:
                     snap["target_3d"] = {
                         "pos": pkt.world_pos_3d,
                         "depth_m": pkt.pinhole_depth_m,
                         "target_type": pkt.target_type,
                         "conf": pkt.conf,
                         "method": "pinhole_live",
-                        "timestamp": time.time(),
+                        "timestamp": now_ts,
                     }
+                elif not stereo_fresh:
+                    snap["target_3d"] = None
                 # Project live or remembered (>=50% conf) tabletop paper when not currently held/thrown
                 if not self.arm.is_holding_paper:
                     arm_p = snap.get("paper_3d")
@@ -896,7 +895,7 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
             headers={"Cache-Control": "no-store"},
         )
 
-    # ---- Hardware & Demo Controls
+    # ---- Hardware & Live Control Endpoints
     @app.post("/api/stop")
     async def api_stop():
         await rt.emergency_stop()
@@ -1281,7 +1280,7 @@ def create_app(cfg: VektorConfig | None = None) -> FastAPI:
         app.mount("/", StaticFiles(directory=cfg.frontend_dist, html=True), name="frontend")
     else:
         @app.get("/")
-        async def root_placeholder():
+        async def root_status():
             return {"app": "Vektor", "status": "backend_ready", "note": "Build frontend/dist to view Vektor Studio UI"}
 
     return app

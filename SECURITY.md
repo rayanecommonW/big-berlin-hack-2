@@ -2,9 +2,9 @@
 
 Vektor is engineered from day one with defense-in-depth for both **software supply-chain security** (Aikido-ready) and **physical robotics safety**.
 
-## 1. Zero Hardcoded Secrets & Strict Environment Isolation
+## 1. Zero Static Secrets & Strict Environment Isolation
 - All service credentials and endpoints are read from environment variables (`.env` is gitignored; only `.env.example` is tracked).
-- Because inference (`llama-server` on `127.0.0.1:8081`), vision (OpenCV YuNet ONNX), and telemetry (ClickHouse on `127.0.0.1:8123`) run **100% offline on loopback**, zero cloud API keys or external network egress are needed at runtime.
+- Because policy inference (`llama-server` on `127.0.0.1:8081`), vision (OpenCV YuNet ONNX), voice (MLX Whisper Large v3 Turbo + Silero VAD + Kokoro-82M TTS), and telemetry (ClickHouse on `127.0.0.1:8123`) run **100% offline on loopback**, zero cloud API keys or external network egress are needed at runtime.
 
 ## 2. SQL Injection Prevention (ClickHouse)
 - Every dynamic ClickHouse query in `backend/src/vektor/clickhouse_client.py` uses **ClickHouse HTTP parameterized queries** (`{param:Type}` + `param_*` query bindings).
@@ -17,7 +17,7 @@ Vektor is engineered from day one with defense-in-depth for both **software supp
   - `X-Content-Type-Options: nosniff`
   - `X-Frame-Options: DENY`
   - `Referrer-Policy: no-referrer`
-  - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+  - `Permissions-Policy: camera=(), microphone=(self), geolocation=()`
 
 ## 4. Safe Subprocess & Dependency Hygiene
 - Zero `eval()`, zero `exec()`, zero `subprocess(..., shell=True)`, zero `dangerouslySetInnerHTML` in React.

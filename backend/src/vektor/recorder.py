@@ -96,41 +96,6 @@ def _encode_opencv_mp4(jpegs: list[bytes], out_path: Path, fps: float) -> bool:
     return out_path.exists() and out_path.stat().st_size > 0
 
 
-def _transcode_mp4_to_h264(src: Path, dst: Path) -> bool:
-    ffmpeg = _find_ffmpeg()
-    if not ffmpeg or not src.exists():
-        return False
-    try:
-        proc = subprocess.run(  # noqa: S603
-            [
-                ffmpeg,
-                "-y",
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                str(src),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-crf",
-                "23",
-                "-pix_fmt",
-                "yuv420p",
-                "-movflags",
-                "+faststart",
-                str(dst),
-            ],
-            capture_output=True,
-            timeout=45,
-        )
-        return proc.returncode == 0 and dst.exists() and dst.stat().st_size > 0
-    except Exception:
-        return False
-
-
 class MissionRecorder:
     """Records every autonomous run's video + milestone screenshots under recordings/runs/<run_id>/."""
 
@@ -146,7 +111,6 @@ class MissionRecorder:
         self._throw_frames: list[bytes] = []
         self._task: asyncio.Task | None = None
         self._stop_evt = asyncio.Event()
-        self._seed_demo_run_if_empty()
 
     @property
     def active_run_id(self) -> str | None:
@@ -155,65 +119,6 @@ class MissionRecorder:
     @property
     def is_recording(self) -> bool:
         return self._active_id is not None
-
-    def _seed_demo_run_if_empty(self) -> None:
-        """Import the verified sweet-spot live run once so History starts populated with real hardware footage."""
-        try:
-            existing = [p for p in self.root.iterdir() if p.is_dir() and (p / "meta.json").exists()]
-            if existing:
-                return
-            rec_parent = self.root.parent
-            src_video = rec_parent / "vektor_sweetspot.mp4"
-            if not src_video.exists():
-                return
-            run_id = "run_demo_sweetspot"
-            run_dir = self.root / run_id
-            run_dir.mkdir(parents=True, exist_ok=True)
-            dst_video = run_dir / "video.mp4"
-            if not _transcode_mp4_to_h264(src_video, dst_video):
-                shutil.copy2(src_video, dst_video)
-
-            shot_map = [
-                ("hover", rec_parent / "vektor_sweetspot_1_align.jpg"),
-                ("lifted", rec_parent / "vektor_sweetspot_2_lifted.jpg"),
-                ("face", rec_parent / "vektor_final_send_4_face.jpg"),
-                ("release", rec_parent / "vektor_sweetspot_throw_0661.jpg"),
-            ]
-            shots_meta = []
-            for key, src_img in shot_map:
-                if src_img.exists():
-                    shutil.copy2(src_img, run_dir / f"{key}.jpg")
-                    shots_meta.append({"name": key, "label": SHOT_LABELS.get(key, key), "url": f"/api/history/{run_id}/shot/{key}"})
-
-            mtime = src_video.stat().st_mtime
-            meta = {
-                "id": run_id,
-                "started_at": datetime.fromtimestamp(mtime - 56.0, tz=timezone.utc).isoformat(),
-                "ended_at": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
-                "duration_s": 56.3,
-                "mission": "throw_person",
-                "user_cmd": "high en cloche",
-                "source": "button",
-                "grab_first": True,
-                "rear_mode": True,
-                "holding": True,
-                "grip_width_mm": 25.9,
-                "throw_style": "high",
-                "pan_deg": 0.0,
-                "release_speed_mps": 2.4,
-                "estimated_range_m": 1.35,
-                "frame_count": 863,
-                "fps": 15.3,
-                "has_video": dst_video.exists(),
-                "video_bytes": dst_video.stat().st_size if dst_video.exists() else 0,
-                "video_url": f"/api/history/{run_id}/video",
-                "screenshots": shots_meta,
-                "status": "complete",
-            }
-            (run_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-            log.info("Imported verified sweet-spot live run into History (%s)", run_id)
-        except Exception as exc:
-            log.debug("Skipped demo history seed: %s", exc)
 
     def start_run(
         self,

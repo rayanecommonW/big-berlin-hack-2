@@ -208,7 +208,8 @@ def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
         assert r_paper.status_code == 200
         assert r_paper.json()["holding"] is True
 
-        # History vault & snapshot endpoints (plus path traversal guard)
+        # History vault starts strictly empty (zero seeded runs), then records snapshots cleanly (plus path traversal guard)
+        assert client.get("/api/history").json()["runs"] == []
         r_snap = client.post("/api/history/snapshot")
         assert r_snap.status_code == 200
         run_id = r_snap.json()["run"]["id"]
@@ -220,6 +221,41 @@ def test_fastapi_sim_mode_endpoints(tmp_path) -> None:
         assert "attachment;" in r_shot.headers["content-disposition"]
         assert client.get("/api/history/..%2Fetc/shot/passwd").status_code in (400, 404)
         assert client.delete(f"/api/history/{run_id}").status_code == 200
+
+        # 3D world-face memory fades/expires stale heads strictly within 1.0 s max
+        import time
+
+        from vektor.vision import VisionPacket
+
+        rt = app.state.runtime
+        rt.world_faces = [
+            {
+                "id": "face-old",
+                "target_type": "face",
+                "pos": [0.0, -1.2, 0.4],
+                "conf": 0.9,
+                "depth_m": 1.2,
+                "method": "pinhole_live",
+                "live": True,
+                "primary": True,
+                "timestamp": time.time() - 1.05,
+            },
+            {
+                "id": "face-fading",
+                "target_type": "face",
+                "pos": [0.2, -1.1, 0.4],
+                "conf": 0.9,
+                "depth_m": 1.1,
+                "method": "pinhole_live",
+                "live": True,
+                "primary": False,
+                "timestamp": time.time() - 0.4,
+            },
+        ]
+        faces_after = rt._update_world_memory(VisionPacket())
+        assert [f["id"] for f in faces_after] == ["face-fading"]
+        assert faces_after[0]["live"] is False
+        assert 0.35 <= faces_after[0]["age_s"] < 1.0
 
         # Local voice status & one-shot lock until Park resets it
         r_voice = client.get("/api/voice/status")

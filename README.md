@@ -52,14 +52,16 @@ Trained via **Distil Labs** from 12 handcrafted robotics policy seeds -> **1,516
 - **Rear Over-the-Shoulder Targeting (`-Y`, Behind the Table):**
   - Bends cleanly over the robot base (`min_z = 0.165 m`) to look behind the table toward people, automatically flips the wrist camera 180° upright in software (zero cable twist on `j7`, plus inverted-face fallback), and executes high-clearance over-the-shoulder throws (`min_z >= 0.143 m`).
 - **Multi-POV (2-POV) Stereo Depth & Live 3D Face Digital Twin:**
-  - Projects detected faces in real time into the Three.js 3D simulation (`ArmTwin3D.tsx`) as a glowing 3D avatar with ground drop-line, target bullseye, and live parabolic ballistic throw arc.
+  - Projects detected faces in real time into the Three.js 3D simulation (`ArmTwin3D.tsx`) with ground drop-line, target bullseye, and live parabolic ballistic throw arc; faces that leave frame fade cleanly out within 1.0 s max.
   - Shifts the wrist camera laterally between 2 viewpoints (`POST /api/arm/triangulate`) to triangulate 3D face coordinates & depth from dual camera rays, rendering both POV markers and intersecting stereo rays in the 3D scene.
-- **Tabletop Paper Pickup:**
-  - Scans the desk (`TABLE_LOOK_POSE_DEG`) while filtering out cables/shadows, solves 7-DoF IK to hover and grasp crumpled paper (`POST /api/arm/grab_paper`), and swings smoothly back behind the table to target a person.
+- **Closed-Loop Tabletop Paper Pickup (Zero External Camera Calibration):**
+  - Scans the desk (`TABLE_LOOK_POSE_DEG`) using an adaptive desk-relative shadow-immune paper detector, runs 2-stage closed-loop IBVS hover centering at `z = 0.115 m`, shifts `+2.8 cm` radially for jaw alignment, grasps at `z = 0.032 m`, verifies free-air grip width (`>= 9 mm`), and swings smoothly back behind the table to target a person.
+- **100% Local Voice Command + Neural Voice Feedback + Mission History Vault:**
+  - On-device **MLX Whisper Large v3 Turbo** + **Silero VAD** triggers full one-shot grab-and-throw missions (`voice_locked` until **Park** resets), with **Kokoro-82M** neural TTS callouts (`"Kobe!"` synced `180 ms` before catapult release) and automatic H.264 MP4 + milestone screenshot capture in the local **History** tab (`recordings/runs/`).
 - **ClickHouse Real-Time Observability:**
   - Local ClickHouse `vektor` database with 4 MergeTree tables (`inference_telemetry`, `joint_telemetry`, `throw_events`, `eval_benchmarks`) queried via strictly parameterized HTTP SQL.
 - **Aikido Security-First Build:**
-  - Parameterized SQL, Pydantic v2 strict validation, `defusedxml` URDF parsing, localhost-only CORS, HTTP security headers, zero hardcoded secrets, **0 `npm audit` CVEs**, **0 `pip-audit` CVEs**, and **0 Ruff Bandit (`S`) findings**. See [SECURITY.md](./SECURITY.md).
+  - Parameterized SQL, Pydantic v2 strict validation, `defusedxml` URDF parsing, localhost-only CORS, HTTP security headers, zero static secrets, **0 `npm audit` CVEs**, **0 `pip-audit` CVEs**, and **0 Ruff Bandit (`S`) findings**. See [SECURITY.md](./SECURITY.md).
 
 ---
 
@@ -86,4 +88,6 @@ Open **http://127.0.0.1:8780** in your browser. Press **`Esc`** or click **E-STO
 | `distil/` | Distil Labs dataset (`config.yaml`, `job_description.json`, `train.jsonl`, `test.jsonl`), run log (`run.md`), and 120-row offline benchmark report (`benchmark_report.json`) |
 | `scripts/` | Dataset seed generator, ClickHouse schema init, LoRA-to-GGUF merge tool, offline 120-row benchmark harness, and unified local launcher |
 | `assets/arm/` | 7-DoF arm URDF and STL mesh geometries |
+| `VIDEO_SCRIPT.md` | Word-for-word video presentation script & complete technical architecture reference |
+| `docs/vektor-presentation.html` | Interactive visual presentation briefing (benchmarks, 2-POV stereo diagrams, clickable teleprompter) |
 | `SECURITY.md` | Security hardening & Aikido audit posture |
